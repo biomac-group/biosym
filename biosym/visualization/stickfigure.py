@@ -108,9 +108,16 @@ def _extract_fk_vis_data(model, state_sequence, markers_exp=None):
     me = None
     if markers_exp is not None and n_markers > 0:
         me = np.asarray(markers_exp)
-        exp_X = me[:, 0:n_markers]
-        exp_Y = me[:, n_markers:2 * n_markers] if me.shape[1] >= 2 * n_markers else np.zeros_like(exp_X)
-        exp_Z = me[:, 2 * n_markers:3 * n_markers] if me.shape[1] >= 3 * n_markers else np.zeros_like(exp_X)
+        n_exp_markers = me.shape[1] // 3
+        if me.shape[1] % 3 != 0:
+            warnings.warn(
+                f"Experimental marker array has {me.shape[1]} columns, expected a multiple of 3. "
+                "Ignoring incomplete trailing marker coordinates.",
+                RuntimeWarning,
+            )
+        exp_X = me[:, 0:n_exp_markers]
+        exp_Y = me[:, n_exp_markers:2 * n_exp_markers]
+        exp_Z = me[:, 2 * n_exp_markers:3 * n_exp_markers]
         anim_exp_markers = np.stack([exp_X, exp_Y, exp_Z], axis=2)
 
     # Harmonize frame counts across all arrays to avoid shape mismatches
