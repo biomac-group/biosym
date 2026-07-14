@@ -1,6 +1,7 @@
 import contextlib
 import csv
 import re
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -172,6 +173,17 @@ def read_trc(filepath: str) -> pd.DataFrame:
     with open(filepath, encoding="utf-8", errors="ignore") as f:
         lines = f.read().splitlines()
 
+    units = None
+    for i, line in enumerate(lines):
+        labels = [t for t in re.split(r"[\t, ]+", line.strip()) if t]
+        if "Units" not in labels or i + 1 >= len(lines):
+            continue
+        values = [t for t in re.split(r"[\t, ]+", lines[i + 1].strip()) if t]
+        units_idx = labels.index("Units")
+        if units_idx < len(values):
+            units = values[units_idx].lower()
+        break
+
     # find the header line with Frame and Time (the marker names row)
     hdr_idx = None
     for i, L in enumerate(lines):
@@ -249,6 +261,40 @@ def read_trc(filepath: str) -> pd.DataFrame:
     if "Time" in df.columns:
         with pd.option_context("mode.chained_assignment", None), contextlib.suppress(Exception):
             df["Time"] = df["Time"].astype(float)
+
+    unit_scale_to_m = {
+        "m": 1.0,
+        "meter": 1.0,
+        "meters": 1.0,
+        "metre": 1.0,
+        "metres": 1.0,
+        "mm": 1e-3,
+        "millimeter": 1e-3,
+        "millimeters": 1e-3,
+        "millimetre": 1e-3,
+        "millimetres": 1e-3,
+        "cm": 1e-2,
+        "centimeter": 1e-2,
+        "centimeters": 1e-2,
+        "centimetre": 1e-2,
+        "centimetres": 1e-2,
+    }
+    if units is not None:
+        scale = unit_scale_to_m.get(units)
+        if scale is None:
+            warnings.warn(
+                f"Unknown TRC length unit '{units}' in {filepath}; marker coordinates were left unchanged.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        elif scale != 1.0:
+            marker_cols = [
+                c for c in df.columns
+                if c.endswith("_X") or c.endswith("_Y") or c.endswith("_Z")
+            ]
+            df[marker_cols] = df[marker_cols] * scale
+        df.attrs["source_units"] = units
+        df.attrs["units"] = "m"
 
     return df
 
