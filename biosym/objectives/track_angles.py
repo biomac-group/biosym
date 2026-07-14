@@ -5,7 +5,13 @@ import jax
 import jax.numpy as jnp
 
 from biosym.objectives.base_objective import BaseObjective
-from biosym.utils import read_mot, segment_gait_averages
+from biosym.objectives.tracking_utils import (
+    get_slope_deg,
+    load_joint_angle_tracking_data,
+    split_mean_var_columns,
+    validate_tracking_length,
+)
+from biosym.utils import read_mot
 
 
 class Objective(BaseObjective):
@@ -17,48 +23,46 @@ class Objective(BaseObjective):
         """
         Initialize the objective with experimental joint angle data.
 
-        :param model: biosym model object.
-        :param settings: Dictionary containing settings for the objective function.
-        :param datafile: Path to CSV file with mean and variance joint angles.
+        Parameters
+        ----------
+        model : biosym model
+            Model object containing coordinate metadata.
+        settings : dict
+            Objective settings. Must include ``nnodes``.
+        **kwargs
+            Joint-angle tracking options, including ``ik_file``, ``grf_file``,
+            ``presegmented``, ``presegmented_file``, ``slope`` or
+            ``slope_deg``, and ``exclude``.
         """
         self.model = model
         self.settings = settings
-        self.initial_joints = self.model.coordinates["names"]
+        self.initial_joints = self.model.coordinates.names
         self.n_nodes = self.settings["nnodes"]
 
         eps = 1e-8  # avoid division by zero
 
         # read grf file from yaml either as pre-segmented mean/var or raw data
-        preseg_file_path = kwargs.get("presegmented_file", None)
+        preseg_file_path = kwargs.get("presegmented_file")
         preseg = bool(kwargs.get("presegmented"))
+
+        slope_deg = get_slope_deg(kwargs)
 
         if preseg:
             print("Using pre-segmented joint angle data from", preseg_file_path)
             gait_joint_angles = read_mot(preseg_file_path)
-            q_mean_df = gait_joint_angles.filter(like="_mean")
-            q_var_df = gait_joint_angles.filter(like="_var")
         else:
-            gait_joint_angles, _, _ = segment_gait_averages(n_points=self.n_nodes)
-            q_mean_df = gait_joint_angles.filter(like="_mean")
-            q_var_df = gait_joint_angles.filter(like="_var")
+            gait_joint_angles = load_joint_angle_tracking_data(
+                kwargs,
+                self.n_nodes,
+                slope_deg,
+            )
+        q_mean_df, q_var_df = split_mean_var_columns(gait_joint_angles)
 
         # number of rows (time points) must match n_nodes
-        if q_mean_df.shape[0] != int(self.n_nodes):
-            raise NotImplementedError(
-                f"Tracking data length mismatch: objective n_nodes={self.n_nodes} "
-                f"but  angle tracking data has {q_mean_df.shape[0]} rows."
-            )
-
-        # # column names (stripped of '_mean') must match the model coordinate names
-        # tracking_cols = [c.replace("_mean", "") for c in q_mean_df.columns.tolist()]
-        # model_coord_names = list(self.joints)
-        # if tracking_cols != model_coord_names:
-        #     raise NotImplementedError(
-        #         "Tracking data joint names do not match model coordinates"
-        #     )
+        validate_tracking_length(q_mean_df, self.n_nodes, "angle")
 
         # exclude certain coordinates from tracking
-        exclude = kwargs.get("exclude", None)
+        exclude = kwargs.get("exclude")
         exclude_names_list = []
         if exclude is not None:
             for e in exclude:
@@ -129,9 +133,9 @@ def objfun(states_list, globals_dict, settings, info):
     q_var = settings["q_var"]
 
     # Extract simulated joint angles from states
-    q_sim = states_list.states.model[: info["n_nodes"], info["tracked_indices"]]
+    q_sim = states_list.q[: info["n_nodes"], info["tracked_indices"]]
 
     # Weighted squared error
-    error = (q_sim - q_exp) ** 2 / q_var
+    error = (q_sim - q_exp) ** 2 #/ q_var
 
     return jnp.mean(error)
