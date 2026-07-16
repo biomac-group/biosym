@@ -6,25 +6,27 @@ import warnings
 import numpy as np
 import pandas as pd
 
-import jax
-import jax.numpy as jnp
-
-def rotation_matrix_xyz(angles, force_2d=False):
-    """Create rotation matrix from body-fixed XYZ Euler angles (in radians).
+def rotation_matrix_xyz(angles, force_2d=False, degrees=False):
+    """Create a rotation matrix from body-fixed XYZ Euler angles.
     
     Parameters
     ----------
     angles : array-like
-        [rx, ry, rz] Euler angles in radians
+        ``[rx, ry, rz]`` Euler angles. Values are interpreted as radians by
+        default and as degrees when ``degrees=True``.
     force_2d : bool, optional
-        If True, only apply X rotation for planar motion. Default is False.
+        If True, only apply Z rotation in the planar XY coordinates. Default is
+        False.
+    degrees : bool, optional
+        Interpret ``angles`` as degrees and convert them to radians internally.
+        Default is False.
     
     Returns
     -------
     np.ndarray
         3x3 rotation matrix
     """
-    rx, ry, rz = angles
+    rx, ry, rz = np.deg2rad(angles) if degrees else angles
     
     # Rotation around X axis
     Rx = np.array([
@@ -48,7 +50,7 @@ def rotation_matrix_xyz(angles, force_2d=False):
     ])
     
     if force_2d:
-        # For 2D planar model in XY plane, only use Z rotation
+        # For a 2D planar model in the XY plane, only use Z rotation.
         return Rz
     
     # Body-fixed XYZ: R = Rz * Ry * Rx
@@ -126,7 +128,6 @@ def rotate_xy(arr, *, angle_deg=None, angle_rad=None, x_col=0, y_col=1, copy=Tru
     a[..., x_col] = x_new
     a[..., y_col] = y_new
     return a
-
 
 def resample_dataframe(df: pd.DataFrame, n_points: int, time_column: str | None = None) -> pd.DataFrame:
     """Resample all columns in a DataFrame to a fixed number of points.
@@ -299,12 +300,14 @@ def read_trc(filepath: str) -> pd.DataFrame:
     return df
 
 
-def read_mot(filepath: str) -> pd.DataFrame:
+def read_mot(filepath: str, *, convert_degrees: bool = True) -> pd.DataFrame:
     """
     Reads a .mot file with a header ending in 'endheader'.
     Returns a DataFrame.
-    If header contains 'inDegrees=yes' (case-insensitive), numeric data
-    columns (except 'time' or 'frame') are converted from degrees to radians.
+    If ``convert_degrees`` is true and the header contains ``inDegrees=yes``,
+    numeric data columns except time/frame are converted to radians. GRF files
+    should pass ``convert_degrees=False`` because their values are forces,
+    points, and torques rather than generalized coordinates.
     """
     header = {}
     header_end_line = None
@@ -333,8 +336,12 @@ def read_mot(filepath: str) -> pd.DataFrame:
     df = pd.read_csv(filepath, sep=r"\s+", skiprows=header_end_line + 1)
 
     # Check inDegrees flag (accept 'yes','true','1','y' as true)
-    in_degrees_val = header.get("inDegrees")
-    if in_degrees_val and in_degrees_val.strip().lower() in ("yes", "true", "1", "y"):
+    in_degrees_val = header.get("indegrees")
+    if (
+        convert_degrees
+        and in_degrees_val
+        and in_degrees_val.strip().lower() in ("yes", "true", "1", "y")
+    ):
         # Convert numeric columns except typical time/frame columns
         numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
         cols_to_convert = [
