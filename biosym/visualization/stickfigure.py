@@ -4,6 +4,18 @@ import warnings
 import numpy as np
 from matplotlib import animation
 
+from biosym.utils.useful_functions import rotation_matrix_xyz
+
+
+def _local_to_global(values, slope_deg):
+    """Rotate model-frame positions or vectors into the global display frame."""
+    if values is None or slope_deg is None or float(slope_deg) == 0.0:
+        return values
+    rotation = rotation_matrix_xyz(
+        [0.0, 0.0, float(slope_deg)], force_2d=True, degrees=True
+    )
+    return np.asarray(values) @ rotation.T
+
 
 def _is_notebook() -> bool:
     """Return True when running inside a Jupyter / IPython kernel."""
@@ -697,14 +709,18 @@ def plot_stick_figure(
 
     # Auto-discover experimental markers from objectives if not provided
     markers_exp = kwargs.get("markers_exp", None)
+    objective = getattr(model, "_biosym_objective", None)
+    if objective is None:
+        prob = kwargs.get("problem") or kwargs.get("prob")
+        if prob is not None and hasattr(prob, "objective"):
+            objective = prob.objective
+    slope_deg = kwargs.get("slope_deg")
+    if slope_deg is None and objective is not None:
+        tracking_data = getattr(objective, "tracking_data", None)
+        slope_deg = getattr(tracking_data, "slope_deg", None)
+    if slope_deg is None:
+        slope_deg = getattr(model, "slope_deg", None)
     if markers_exp is None and plot_expected:
-        # 1) If the model carries an attached objective (set by ObjectiveFunction), use it.
-        objective = getattr(model, "_biosym_objective", None)
-        # 2) Otherwise, try any provided problem handle fallback
-        if objective is None:
-            prob = kwargs.get("problem") or kwargs.get("prob")
-            if prob is not None and hasattr(prob, "objective"):
-                objective = prob.objective
         markers_exp = _auto_markers_from_objective(objective)
     data = _extract_fk_vis_data(model, state_sequence, markers_exp if plot_expected else None)
     joint_positions = data["joint0"]
@@ -717,6 +733,14 @@ def plot_stick_figure(
     n_markers = data["n_markers"]
     n_bodies = data["n_bodies"]
     n_frames = data["n_frames"]
+
+    joint_positions = _local_to_global(joint_positions, slope_deg)
+    marker_positions = _local_to_global(marker_positions, slope_deg)
+    site_positions = _local_to_global(site_positions, slope_deg)
+    anim_joint_positions = _local_to_global(anim_joint_positions, slope_deg)
+    anim_marker_positions = _local_to_global(anim_marker_positions, slope_deg)
+    anim_site_positions = _local_to_global(anim_site_positions, slope_deg)
+    anim_exp_markers = _local_to_global(anim_exp_markers, slope_deg)
 
     fig, ax, case_, non_zero_axes = _setup_axes(joint_positions, marker_positions, None, n_frames)
 
@@ -763,7 +787,13 @@ def plot_stick_figure(
     if hascontact:
         # Initialize and retain plot objects for contact model so update phase can reuse them.
         contact_plot_objects = model.gc_model.plot(
-            state_sequence, model, mode="init", ax=ax, case=case_, non_zero_axes=non_zero_axes
+            state_sequence,
+            model,
+            mode="init",
+            ax=ax,
+            case=case_,
+            non_zero_axes=non_zero_axes,
+            slope_deg=slope_deg,
         )
     else:
         contact_plot_objects = None
