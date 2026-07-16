@@ -816,7 +816,7 @@ def plot_stick_figure(
     if n_frames > 1:
         update = _create_update_func(
             anim_joint_positions,
-            anim_site_positions,
+            anim_marker_positions,
             anim_exp_markers,
             joints,
             site_artists,
