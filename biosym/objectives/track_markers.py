@@ -6,27 +6,70 @@ import jax.numpy as jnp
 from jax import lax
 
 from biosym.objectives.base_objective import BaseObjective
-from biosym.objectives.tracking_utils import (
-    build_marker_axis_arrays,
-    get_slope_deg,
-    get_tracking_duration,
-    get_treadmill_speed,
-    load_marker_tracking_data,
-    split_mean_var_columns,
-    validate_tracking_length,
-)
 from biosym.ocp.utils import get_row_FK
 
 
-def _get_grf_file_from_tracking_objectives(settings):
-    for objective in settings.get("objectives", []):
-        if objective.get("name") not in ("track_grf", "track_angles"):
-            continue
-        args = objective.get("args") or {}
-        grf_file = args.get("grf_file")
-        if grf_file is not None:
-            return grf_file
-    return None
+def _build_marker_arrays(tracking_data, names, n_nodes, force_2d):
+    """
+    Build per-axis marker expectation and variance arrays for the objective.
+
+    Parameters
+    ----------
+    tracking_data : TrackingData
+        Shared experimental tracking dataset.
+    names : list[str]
+        Base marker names to extract, in objective order.
+    n_nodes : int
+        Expected number of time samples for each tracked signal.
+    force_2d : bool
+        If True, disable the Z axis by substituting zero expected values and
+        unit variances instead of requiring tracked Z coordinates.
+
+    Returns
+    -------
+    tuple[jax.Array, jax.Array, dict[str, jax.Array]]
+        Concatenated expected marker trajectories, concatenated variances, and
+        per-axis masks indicating whether each axis is active.
+    """
+    tracking = tracking_data.extract_data("marker", names)
+    if tracking.n_samples != int(n_nodes):
+        raise ValueError(
+            f"Tracking data length mismatch: objective n_nodes={n_nodes} "
+            f"but marker tracking data has {tracking.n_samples} samples."
+        )
+
+    exp_blocks = []
+    var_blocks = []
+    axis_masks = {}
+    for axis in ("X", "Y", "Z"):
+        selected = not (force_2d and axis == "Z")
+        exp_columns = []
+        var_columns = []
+        for name in names:
+            rows = tracking.variables[
+                tracking.variables["source_name"] == f"{name}_{axis}"
+            ]
+            if not selected:
+                exp_columns.append(jnp.zeros((n_nodes,)))
+                var_columns.append(jnp.ones((n_nodes,)))
+            elif len(rows) != 1:
+                raise ValueError(
+                    f"Tracked marker axis '{name}_{axis}' is missing from tracking data."
+                )
+            else:
+                row = rows.iloc[0]
+                exp_columns.append(jnp.asarray(row["mean"]))
+                var_columns.append(jnp.asarray(row["var"]))
+
+        exp_blocks.append(jnp.stack(exp_columns, axis=1))
+        var_blocks.append(jnp.stack(var_columns, axis=1))
+        axis_masks[axis] = jnp.full((len(names),), float(selected))
+
+    return (
+        jnp.concatenate(exp_blocks, axis=1),
+        jnp.concatenate(var_blocks, axis=1),
+        axis_masks,
+    )
 
 
 class Objective(BaseObjective):
@@ -47,13 +90,8 @@ class Objective(BaseObjective):
             Objective settings. Must include ``nnodes`` and may include an
             optional shared ``treadmill_speed``.
         **kwargs
-            Marker tracking options, including ``trc_file``,
-            ``segment_gait_cycle``, ``gait_cycle``, optional
-            ``treadmill_speed``, ``slope`` or ``slope_deg``, optional
-            ``grf_file`` for heel-strike segmentation, required ``markers``,
-            optional ``marker_variance_floor``, and ``2d``. When gait-cycle
-            segmentation is enabled and ``grf_file`` is omitted here, the GRF
-            file is taken from another tracking objective when available.
+            Marker tracking options, including shared ``tracking_data``, required
+            ``markers``, optional ``marker_variance_floor``, and ``2d``.
         """
         self.model = model
         self.settings = settings
@@ -65,67 +103,36 @@ class Objective(BaseObjective):
         # If YAML has `2d: true`, treat Z as zero in expected data
         self.movement_2d = bool(kwargs.get("2d", True))
 
-        treadmill_speed = get_treadmill_speed(self.settings, kwargs)
-        slope_deg = get_slope_deg(kwargs)
-        tracking_duration = get_tracking_duration(self.settings, kwargs)
-        marker_kwargs = dict(kwargs)
-        shared_grf_file = _get_grf_file_from_tracking_objectives(self.settings)
-        if marker_kwargs.get("segment_gait_cycle", False) and marker_kwargs.get("grf_file") is None:
-            marker_kwargs["grf_file"] = shared_grf_file
+        yaml_markers = kwargs.get("markers")
+        if not yaml_markers:
+            raise ValueError("track_markers requires a non-empty 'markers' list in the objective args.")
+        tracked_markers = [str(marker) for marker in yaml_markers]
 
-        gait_marker_pos = load_marker_tracking_data(
-            marker_kwargs,
-            self.n_nodes,
-            treadmill_speed,
-            slope_deg,
-            force_2d=self.movement_2d,
-            duration=tracking_duration,
-        )
-
-        markers_mean_df, markers_var_df = split_mean_var_columns(gait_marker_pos)
-
-        # Validate length
-        validate_tracking_length(markers_mean_df, self.n_nodes, "marker")
+        tracking_data = kwargs.get("tracking_data")
+        if tracking_data is None:
+            raise ValueError(
+                "track_markers requires the shared collocation.tracking_data configuration."
+            )
 
         # Build base marker names in model order, strip 'marker_' prefix
         base_names = [n.replace("marker_", "") for n in self.markers]
         n_nodes = int(self.n_nodes)
 
-        yaml_markers = kwargs.get("markers")
-        if not yaml_markers:
-            raise ValueError("track_markers requires a non-empty 'markers' list in the objective args.")
-
-        tracked_markers = [str(marker) for marker in yaml_markers]
         missing_model_markers = [marker for marker in tracked_markers if marker not in base_names]
         if missing_model_markers:
             raise ValueError(
                 f"Markers specified in YAML are missing from the model: {missing_model_markers}"
             )
 
-        required_axes = ("X", "Y") if self.movement_2d else ("X", "Y", "Z")
-        missing_data_markers = [
-            marker
-            for marker in tracked_markers
-            if any(f"{marker}_{ax}_mean" not in markers_mean_df.columns for ax in required_axes)
-        ]
-        if missing_data_markers:
-            raise ValueError(
-                f"Markers specified in YAML are missing from marker tracking data: {missing_data_markers}"
-            )
-
-        marker_axis_map = {marker: set(required_axes) for marker in tracked_markers}
-
         tracked_marker_indices = jnp.array([base_names.index(m) for m in tracked_markers])
-        markers_exp, markers_var, axis_masks = build_marker_axis_arrays(
-            markers_mean_df,
-            markers_var_df,
+        markers_exp, markers_var, axis_masks = _build_marker_arrays(
+            tracking_data,
             tracked_markers,
-            marker_axis_map,
             n_nodes,
             self.movement_2d,
         )
 
-        variance_floor = float(kwargs.get("marker_variance_floor", kwargs.get("variance_floor", 1e-4)))
+        variance_floor = float(kwargs.get("marker_variance_floor", kwargs.get("variance_floor", 1e-3)))
         self.markers_exp = markers_exp
         self.markers_var = jnp.maximum(markers_var, variance_floor) + eps
 
@@ -152,7 +159,6 @@ class Objective(BaseObjective):
         }
 
     def _get_info(self):
-        # Strip trailing '_mean' from column names to give cleaner marker labels
         return {
             "name": os.path.splitext(os.path.basename(__file__))[0],
             "description": "Objective term for tracking markers against experimental data.",
@@ -179,10 +185,10 @@ class Objective(BaseObjective):
             settings=self.obj_settings,
             info=self._get_info(),
         )
-        # argnums: 0=states, 1=globals_dict, so differntiate w.r.t. states and globals
+        # argnums: 0=states, 1=globals_, so differentiate w.r.t. states and globals
         return jax.jit(jax.grad(fun, argnums=[0, 1]))
 
-def objfun(states_list, globals_dict, settings, info):
+def objfun(states, globals_, settings, info):
     """
     Objective function: Track marker positions (X, Y, Z) vs experimental mean.
     """
@@ -201,9 +207,8 @@ def objfun(states_list, globals_dict, settings, info):
 
     def fk_step(i):
         # Extract a single-timepoint state; constants are fixed model defaults.
-        single = get_row_FK(states_list, i)
+        single = get_row_FK(states, i)
         return fk_marker(single, default_constants)
-
     # Map FK over time points
     pos_all = lax.map(lambda i: fk_step(i), jnp.arange(N, dtype=jnp.int32))
 
