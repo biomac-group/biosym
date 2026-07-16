@@ -37,8 +37,8 @@ class Objective(BaseObjective):
             "name": os.path.splitext(os.path.basename(__file__))[0],
             "description": "Objective term for minimizing torques.",
             "required_variables": {"states": ["model"], "constants": ["model"]},
-            "idx_int_forces": self.model.forces["idx"],
-            "n_int_forces": self.model.forces["n"],
+            "idx_int_forces": self.model.tau.combined_idx,
+            "n_int_forces": self.model.tau.n,
             "exponent": self.exponent,
             "speedweighting": self.speedweighting,
         }
@@ -55,40 +55,18 @@ class Objective(BaseObjective):
 
 
 def objfun(states_list, globals_dict, settings, info):
-    """
-    Evaluate the objective function.
+    s = states_list.states if hasattr(states_list, "states") else states_list
 
-    :param model: biosym model object.
-    :param states_list: Dictionary containing the current states.
-    :param settings: Settings for the objective function.
-    :param info: Information about the objective function.
-    :return: The evaluated value of the objective function.
-    """
+    # tau holds the internal joint torques directly (one per actuated joint).
+    # Take all nodes' tau.
+    tau = s.tau[: settings["nnodes"]]   # shape (nnodes, tau.n)
+
     if globals_dict is not None:
         if info["speedweighting"]:
-            # Apply speed weighting to the forces
-            forces = (
-                states_list.states.model[
-                    : settings["nnodes"], info["idx_int_forces"] : info["idx_int_forces"] + info["n_int_forces"]
-                ]
-                / settings["nnodes"]
-                * globals_dict.dur
-                / globals_dict.speed
-            )
+            forces = tau / settings["nnodes"] * globals_dict.dur / globals_dict.speed
         else:
-            forces = (
-                states_list.states.model[
-                    : settings["nnodes"], info["idx_int_forces"] : info["idx_int_forces"] + info["n_int_forces"]
-                ]
-                / settings["nnodes"]
-                * globals_dict.dur
-            )
+            forces = tau / settings["nnodes"] * globals_dict.dur
     else:
-        forces = (
-            states_list.states.model[
-                : settings["nnodes"], info["idx_int_forces"] : info["idx_int_forces"] + info["n_int_forces"]
-            ]
-            / settings["nnodes"]
-        )
-    # Compute the objective value (e.g., L2 norm of the forces)
+        forces = tau / settings["nnodes"]
+
     return jnp.sum(jnp.abs(jnp.power(forces, info["exponent"])))
