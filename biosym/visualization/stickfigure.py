@@ -5,13 +5,19 @@ import numpy as np
 from matplotlib import animation
 
 
+try:
+    from IPython import get_ipython  # type: ignore
+except Exception:
+    def get_ipython():
+        return None
+
 def _is_notebook() -> bool:
     """Return True when running inside a Jupyter / IPython kernel."""
-    try:
-        shell = get_ipython().__class__.__name__  # noqa: F821
-        return shell in ("ZMQInteractiveShell", "google.colab._shell")
-    except NameError:
+    ip = get_ipython()
+    if ip is None:
         return False
+    shell = ip.__class__.__name__
+    return shell in ("ZMQInteractiveShell", "google.colab._shell")
 
 
 def _pad_state_for_fk(model, state):
@@ -190,13 +196,14 @@ def _auto_markers_from_objective(obj):
 
 
 def _detect_case(joint0):
-    """Determine whether to plot in 2D or 3D based on joint coordinates."""
-    if np.any(np.all(joint0 == 0, axis=0)):
-        non_zero_axes = np.where(np.any(joint0 != 0, axis=0))[0]
-        if len(non_zero_axes) == 1:
-            non_zero_axes = [0, 1] if non_zero_axes in [0, 1] else [2, 1]
-        return "2D", non_zero_axes
-    return "3D", [0, 1, 2]
+    spans = np.ptp(joint0, axis=0)   # range per axis (X, Y, Z)
+    # The two axes with largest spread are the plane of motion.
+    order = np.argsort(spans)[::-1]   # largest first
+    two = sorted(order[:2])
+    # If the third axis has real spread too, it's genuinely 3D.
+    if spans[order[2]] > 0.3 * spans[order[1]]:
+        return "3D", [0, 1, 2]
+    return "2D", list(two)
 
 
 def _setup_axes(joint0,exp0, r, n_frames):
