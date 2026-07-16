@@ -528,16 +528,11 @@ def _create_update_func(anim_joints,
                     exp_artists[i].set_3d_properties([anim_exp[f][i, 2]])
         ax.set_title(f"T = {f * dt:.2f} s")
         if hascontact and contact_plot_objects is not None:
-            if (
-                isinstance(contact_plot_objects, tuple)
-                and len(contact_plot_objects) == 4
-                and all(obj is not None for obj in contact_plot_objects)
-            ):
-                model.gc_model.plot(
-                    False, model, mode="update", ax=ax,
-                    case=case_, non_zero_axes=non_zero_axes,
-                    frame=f, plot_objects=contact_plot_objects,
-                )
+            model.gc_model.plot(
+                False, model, mode="update", ax=ax,
+                case=case_, non_zero_axes=non_zero_axes,
+                frame=f, plot_objects=contact_plot_objects,
+            )
         if hasmuscles:
             model.actuator_model.plot(
                 False, model, mode="update", ax=ax,
