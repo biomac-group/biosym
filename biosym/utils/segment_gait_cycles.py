@@ -61,7 +61,7 @@ def read_tracking_objective_files(
             grf_df = grf_file
         else:
             grf_path = resolve_path(grf_file)
-            grf_df = read_mot(str(grf_path))
+            grf_df = read_mot(str(grf_path), convert_degrees=False)
     else:
         grf_df = None
 
