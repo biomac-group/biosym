@@ -55,8 +55,8 @@ from biosym.model.model import load_model
 # and actuator models. This demonstrates BiosymModel's capability to handle
 # sophisticated biomechanical systems.
 
-model_file = os.path.join(current_dir, "tests", "models", "gait2d_torque", "gait2d_torque.yaml")
-print("Loading 2D gait model with torque actuators...")
+model_file = os.path.join(current_dir, "tests", "models", "gait2d", "gait2d.yaml")
+print("Loading 2D gait model...")
 start_time = time.time()
 model = load_model(model_file, force_rebuild=True)
 load_time = time.time() - start_time
@@ -82,7 +82,7 @@ collocation:
   name: script2d_torque_driven
   description: Setup file for 2D gait model with torque-driven actuators
   settings:
-    model: tests/models/gait2d_torque/gait2d_torque.yaml
+    model: tests/models/gait2d/gait2d.yaml
     #model: tests/models/pendulum.xml
     nnodes: 1
     discretization:
@@ -101,11 +101,7 @@ collocation:
 
   constraints:
     - name: dynamics
-      weight: "1/BW"
-    - name: ground_contact
-      weight: "1/BW"
-    - name: actuators
-      weight: "1/BW"
+      weight: 1.0  # dynamics constraint self-normalizes by body weight (N) internally
 
   #initial_guess:
   #  type: random
@@ -123,12 +119,15 @@ collocation:
 # to run an optimization problem to find a standing posture.
 # Usually, you would see IPOPT's log as well, but it gets redirected when building the documentation.
 
-# sphinx_gallery_start_ignore
-os.chdir(current_dir)
-# sphinx_gallery_end_ignore
 from biosym.ocp import collocation
 
-ocp = collocation.Collocation(current_dir+"/examples/standing2d.yaml", force_rebuild=True)
+# sphinx_gallery_start_ignore
+# sphinx-gallery resets the CWD to this script's own directory before each
+# code block below, so re-establish the repo root before any relative model
+# paths inside the YAML configs get resolved.
+os.chdir(current_dir)
+# sphinx_gallery_end_ignore
+ocp = collocation.Collocation(os.path.join(current_dir, "examples", "standing2d.yaml"), force_rebuild=True)
 start_ = time.time()
 solution = ocp.solve(visualize=True)
 end_ = time.time()
@@ -141,53 +140,64 @@ for i, coordinate in enumerate(model.coordinates.names):
     print(f"{coordinate}: {val:.4f}")
 
 ###############################################################################
-# 2D Walking Configuration example
-# ------------------------------
-# 
-# Similarly, you can set up a YAML configuration for a 2D walking gait analysis.
-# This would involve defining appropriate objectives, constraints, and settings
-# for the walking task.
+# 2D Walking Configuration example: tracking an experimental initial guess
+# --------------------------------------------------------------------------
+#
+# Instead of starting a walking optimization from scratch, we can track
+# population-average joint angles (from ``example_data/gait_avg_joint_angles.mot``)
+# to produce a well-conditioned initial guess. Here we deliberately exclude
+# the ankle angle from tracking (``exclude: [ankle_r, ankle_l]``), leaving the
+# optimizer free to find its own ankle strategy rather than copying it from
+# the experimental data.
 
 walking_yaml_config = """
 collocation:
-  name: script2d_torque_driven
-  description: Setup file for 2D gait model with torque-driven actuators
+  name: walking2d_initial_guess
+  description: >
+    100-node half-cycle walking solution that tracks population-average
+    joint angles (excluding the ankle) to produce a well-conditioned
+    initial guess for further gait optimization.
   settings:
-    model: tests/models/gait2d_torque/gait2d_torque.yaml
-    nnodes: 50
+    model: tests/models/gait2d/gait2d.yaml
+    nnodes: 100
     discretization:
       type: euler
       args:
         mode: backward # default: backward
         vars: q # FK or q, default: q
-        weight: 10 # Standard weight for the discretization
+        weight: 1 # Standard weight for the discretization
         adaptive_h: false
     output:
-      file: "~/.biosym/walking2d.pkl"
-    tol: 1e-5
-    acceptable_dual_inf_tol: 1e-2
+      file: "~/.biosym/walking2d_initial_guess.pkl"
+    tol: 5e-4
+    acceptable_dual_inf_tol: 1e-3
     constr_viol_tol: 1e-4
-    max_iter: 10000
+    max_iter: 2000
 
   objectives:
-    - name: torque_term
-      weight: 1e-2
+    - name: track_angles
+      weight: 1
+      args:
+        presegmented: true
+        presegmented_file: "example_data/gait_avg_joint_angles.mot"
+        exclude:
+          - pelvis_tx
+          - pelvis_ty
+          - ankle_r # <-- Not tracked: left free for the optimizer to find on its own
+          - ankle_l # <-- Not tracked: left free for the optimizer to find on its own
+    - name: effort_term
+      weight: 1000
       args:
         exponent: 3
-    - name: jerk_term
-      weight: 1e-2
+        speedweighting: true
 
   constraints:
     - name: dynamics
-      weight: "1/BW" <-- Constraints are scaled so that they are in the same magnitude
-    - name: ground_contact
-      weight: "1/BW" <-- 1/BW means that the constraint violation is scaled by body weight
-    - name: actuators
-      weight: "1/BW"
+      weight: 1 # <-- Constraints are scaled so that they are in the same magnitude
     - name: periodicity
       weight: 1
       args:
-        symmetry: true
+        symmetry: false
         exclude: [0] # Forward movement: exclude the first dimension --> pelvis_tx in 2D model
 
   initial_guess: # <-- We use the previous standing solution as initial guess
@@ -197,23 +207,37 @@ collocation:
   bounds:
     from_model: true
     start_at_origin: true # <-- When not tracking data, starting at origin is reasonable
-    dur: [0.4,0.7] # <-- Write upper / lower bounds in brackets
+    dur: [0.5,1.3] # <-- Write upper / lower bounds in brackets
     speed: 1.3 # <-- If it is a set value, write it directly
 """
-  
+
 ###############################################################################
-# Solve standing problem
+# Solve walking problem
 # ------------------------
-# 
+#
 # You can use the above YAML configuration to set up and solve a walking gait
 # optimization problem similarly to the standing example.
 
 # sphinx_gallery_start_ignore
 os.chdir(current_dir)
 # sphinx_gallery_end_ignore
-ocp_walking = collocation.Collocation(current_dir+"/examples/walking2d.yaml")
+ocp_walking = collocation.Collocation(os.path.join(current_dir, "examples", "walking2d.yaml"))
 # The solve method returns x (the optimal solution) and info (ipopt information)
 start = time.time()
-solution = ocp_walking.solve(visualize=True)
+solution = ocp_walking.solve(visualize=False)
 end = time.time()
 print(f"Optimization completed in {end - start:.2f} seconds")
+
+###############################################################################
+# Animate the walking solution
+# ------------------------------
+#
+# Rendering the stick-figure animation of the optimized walking motion as a
+# video, so the gait pattern can be inspected directly in the documentation.
+
+from biosym.visualization import stickfigure
+
+walking_animation = stickfigure.plot_stick_figure(
+    ocp_walking.model, (solution.states, solution.globals), notebook=False,
+    playback_speed=0.25,  # 4x slow motion, easier to inspect in the docs
+)

@@ -3,6 +3,8 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+import pandas as pd
 
 from biosym.objectives.base_objective import BaseObjective
 from biosym.utils import read_mot, segment_gait_averages
@@ -23,7 +25,7 @@ class Objective(BaseObjective):
         """
         self.model = model
         self.settings = settings
-        self.initial_joints = self.model.coordinates["names"]
+        self.initial_joints = self.model.coordinates.names
         self.n_nodes = self.settings["nnodes"]
 
         eps = 1e-8  # avoid division by zero
@@ -41,6 +43,15 @@ class Objective(BaseObjective):
             gait_joint_angles, _, _ = segment_gait_averages(n_points=self.n_nodes)
             q_mean_df = gait_joint_angles.filter(like="_mean")
             q_var_df = gait_joint_angles.filter(like="_var")
+
+        # No variance columns present (e.g. reference data that intentionally
+        # doesn't track variance) -- fall back to uniform (unweighted) error.
+        if q_var_df.shape[1] == 0:
+            q_var_df = pd.DataFrame(
+                np.ones_like(q_mean_df.values),
+                columns=[c.replace("_mean", "_var") for c in q_mean_df.columns],
+                index=q_mean_df.index,
+            )
 
         # number of rows (time points) must match n_nodes
         if q_mean_df.shape[0] != int(self.n_nodes):
@@ -64,11 +75,15 @@ class Objective(BaseObjective):
             for e in exclude:
                 exclude_names_list.append(e)
 
-        # build list of tracked indices (relative to coordinate slice)
+        # build list of tracked indices (relative to coordinate slice).
+        # Model coordinate names carry a "q_" prefix (e.g. "q_pelvis_tx") that
+        # the tracking-data/exclude-list convention doesn't (e.g. "pelvis_tx"),
+        # so strip it before comparing -- otherwise nothing ever matches and
+        # `exclude` silently does nothing.
         tracked_indices = [
             i
             for i, name in enumerate(self.initial_joints)
-            if name not in exclude_names_list
+            if name.removeprefix("q_") not in exclude_names_list
         ]
         self.tracked_indices = tuple(tracked_indices)  # store as tuple for immutability
 
@@ -129,7 +144,7 @@ def objfun(states_list, globals_dict, settings, info):
     q_var = settings["q_var"]
 
     # Extract simulated joint angles from states
-    q_sim = states_list.states.model[: info["n_nodes"], info["tracked_indices"]]
+    q_sim = states_list.q[: info["n_nodes"], info["tracked_indices"]]
 
     # Weighted squared error
     error = (q_sim - q_exp) ** 2 / q_var
