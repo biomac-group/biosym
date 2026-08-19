@@ -35,7 +35,7 @@ class OsimParser(BaseParser):
     
     """
 
-    def __init__(self, model_file, verbose=False):
+    def __init__(self, model_file, fit_muscle_paths=False, verbose=False):
         super().__init__(model_file)
         
         # Load the model via the API to access exact spatial kinematics
