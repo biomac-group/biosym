@@ -252,8 +252,8 @@ class BiosymModel:
             "PinJoint":       pin_joint.PinJoint,
             "PlanarJoint":    planar_joint.PlanarJoint,
             "WeldJoint":      weld_joint.WeldJoint,
-            "CustomJoint":    custom_joint.CustomJoint,
-            "UniversalJoint": universal_joint.UniversalJoint,
+            #"CustomJoint":    custom_joint.CustomJoint,
+            #"UniversalJoint": universal_joint.UniversalJoint,
             # NOTE: register any newly implemented joint type here.
             }
 
@@ -276,12 +276,24 @@ class BiosymModel:
             new_joints.extend(builder(joint).flat_joints)
         parser.data["joints"] = new_joints
 
+        # Weld joints have zero DOF, so they must not become coordinates. The
+        # kinematic tree does not need them: a body's parent and its offset are
+        # carried on the body itself, so dropping the weld still places the
+        # child rigidly at the right transform. Keeping them would add a
+        # coordinate that appears nowhere in the equations of motion, leaving
+        # the mass matrix singular.
+        welded = [j["name"] for j in new_joints if j["type"] == "weld"]
+        new_joints = [j for j in new_joints if j["type"] != "weld"]
+        parser.data["joints"] = new_joints
+
         # Also update each body's nested joint list to the flattened joints,
         # since _create_sympy_model's frame-builder reads body["joints"]. Without
         # this, bodies keep their original PlanarJoint/WeldJoint/PinJoint entries
         # and the frame-builder finds no hinges/slides.
         for body in parser.data["bodies"]:
             body["joints"] = [j for j in new_joints if j["child"] == body["name"]]
+        if welded:
+            print(f"Weld joints removed from the DOF list (rigid, 0 DOF): {welded}")
 
         # Translate Internal Forces (Actuators, Muscles, etc.)
         if parser.get_n_internal_forces() > 0:
@@ -1121,6 +1133,21 @@ class BiosymModel:
 
     def _create_variable_dataframe(self) -> None:
         """Create a dataframe with all variables in the model."""
+        # Scale the force/torque bounds to the model rather than hard-coding
+        # human values. A 34 g mouse and a 70 kg human differ by 2000x in body
+        # weight, and a contact-force variable bounded at +/-100 kN when its
+        # true value is 0.1 N sits at one millionth of its range, which IPOPT
+        # cannot condition. Body weight (N) and the longest segment (m) give
+        # the natural force and torque scales.
+        g_mag = float(np.abs(self.default_constants.g).max())
+        body_weight = float(np.sum(self.default_constants.mass) * g_mag)
+        char_length = float(np.max(np.abs(self.default_constants.offset).reshape(-1, 3).sum(axis=1)))
+        if body_weight <= 0 or char_length <= 0:      # degenerate model
+            body_weight, char_length = 1000.0, 1.0
+        force_limit = 10.0 * body_weight              # peak GRF is well under 1 BW per limb
+        torque_limit = 3.0 * body_weight * char_length
+        moment_limit = 2.0 * body_weight * char_length
+
         df = pd.DataFrame(columns=["type", "name", "x0", "xmin", "xmax"])
         for name in self.state_vector:
             var_type = "state"
@@ -1145,25 +1172,18 @@ class BiosymModel:
                 xmax = 300
                 x0 = self.default_states.qdd[idx]
             elif name.startswith("f_"):
-                # External forces, up to 100 kN seems reasonable
                 idx = self.ext_forces.names.index(name)
-                xmin = -100000
-                xmax = 100000
+                xmin, xmax = -force_limit, force_limit
                 x0 = self.default_states.ext_forces[idx]
             elif name.startswith("m_"):
                 idx = self.ext_torques.names.index(name)
-                xmin = -10000
-                xmax = 10000
+                xmin, xmax = -moment_limit, moment_limit
                 x0 = self.default_states.ext_torques[idx]
             elif name.startswith("t_"):
-                # Joint moments, up to 1000 Nm seems reasonable
-                # Might need adjustment later, hardcoding isn't great
                 idx = self.tau.names.index(name)
-                xmin = -1000
-                xmax = 1000
+                xmin, xmax = -torque_limit, torque_limit
                 x0 = self.default_states.tau[idx]
 
-            # @todo: parse limits and find reasonable limits
             df.loc[len(df)] = [var_type, name, x0, xmin, xmax]
 
         x0 = self.default_constants.flatten()
