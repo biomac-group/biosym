@@ -3,6 +3,7 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from biosym.objectives.base_objective import BaseObjective
 
@@ -20,6 +21,16 @@ class Objective(BaseObjective):
         """
         self.model = model
         self.settings = settings
+
+        tau_scale = kwargs.get("tau_scale", None)
+        if tau_scale is None:
+            g_mag = float(np.abs(model.default_constants.g).max())
+            body_weight = float(np.sum(model.default_constants.mass) * g_mag)
+            char_length = float(
+                np.max(np.abs(model.default_constants.offset).reshape(-1, 3).sum(axis=1))
+            )
+            tau_scale = body_weight * char_length
+        self.tau_scale = float(tau_scale) if tau_scale > 0 else 1.0
 
         if "exponent" in kwargs:
             self.exponent = kwargs["exponent"]
@@ -41,6 +52,7 @@ class Objective(BaseObjective):
             "n_int_forces": self.model.tau.n,
             "exponent": self.exponent,
             "speedweighting": self.speedweighting,
+            "tau_scale": self.tau_scale
         }
 
     def get_objfun(self):
@@ -59,14 +71,15 @@ def objfun(states_list, globals_dict, settings, info):
 
     # tau holds the internal joint torques directly (one per actuated joint).
     # Take all nodes' tau.
-    tau = s.tau[: settings["nnodes"]]   # shape (nnodes, tau.n)
+    tau = s.tau[: settings["nnodes"] / info["tau_scale"]]   # shape (nnodes, tau.n)
 
-    if globals_dict is not None:
-        if info["speedweighting"]:
-            forces = tau / settings["nnodes"] * globals_dict.dur / globals_dict.speed
-        else:
-            forces = tau / settings["nnodes"] * globals_dict.dur
-    else:
-        forces = tau / settings["nnodes"]
+    # The nnodes normalisation must happen after the sum and power, not before:
+    # dividing tau by nnodes first would raise nnodes to the exponent's power
+    # too. The same argument is why `dur` is not folded in at all -- doing so
+    # would put dur^exponent into the total cost and reward shrinking it.
+    output = jnp.sum(jnp.abs(jnp.power(tau, info["exponent"]))) / settings["nnodes"]
 
-    return jnp.sum(jnp.abs(jnp.power(forces, info["exponent"])))
+    if globals_dict is not None and info["speedweighting"]:
+        # Normalise the already-summed cost, not the per-node forces.
+        output = output / jnp.power(globals_dict.speed, info["exponent"])
+    return output
