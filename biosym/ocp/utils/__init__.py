@@ -5,7 +5,7 @@ from biosym.ocp.utils.vectorize import (
     get_row_FK,
 )
 from biosym.ocp.utils.settings import process_collocation_settings
-from biosym.ocp.utils.initial_guess import make_initial_guess
+from biosym.ocp.utils.initial_guess import make_initial_guess, set_pose, pose_from_osim
 from biosym.ocp.utils.problem import CyIpoptProblem
 
 __all__ = [
@@ -16,4 +16,6 @@ __all__ = [
     "process_collocation_settings",
     "make_initial_guess",
     "CyIpoptProblem",
+    "set_pose",
+    "pose_from_osim",
 ]
