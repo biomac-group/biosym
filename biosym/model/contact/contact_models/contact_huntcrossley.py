@@ -179,7 +179,15 @@ class HuntCrossley(BaseContact):
     # Basic visualization: each contribution's point + force arrow.
     # ------------------------------------------------------------------
     def plot(self, states, model, mode, ax, **kwargs):
-        factor = kwargs.get("force_scale", 1e-3)
+        # Scale so that a one-body-weight force draws an arrow of a fixed
+        # fraction of the model's size.
+        factor = kwargs.get("force_scale")
+        if factor is None:
+            g_mag = float(np.abs(model.default_constants.g).max())
+            body_weight = float(np.sum(model.default_constants.mass) * g_mag)
+            span = max(ax.get_xlim()[1] - ax.get_xlim()[0],
+                       ax.get_ylim()[1] - ax.get_ylim()[0])
+            factor = (0.25 * span / body_weight) if body_weight > 0 else 1e-3
         case = kwargs.get("case", "3D")
         non_zero_axes = kwargs.get("non_zero_axes", [0, 1])
         frame = kwargs.get("frame", 0)
