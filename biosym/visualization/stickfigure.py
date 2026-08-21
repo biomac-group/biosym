@@ -198,20 +198,36 @@ def _auto_markers_from_objective(obj):
     return None
 
 
-def _detect_case(joint0):
-    spans = np.ptp(joint0, axis=0)   # range per axis (X, Y, Z)
-    # The two axes with largest spread are the plane of motion.
-    order = np.argsort(spans)[::-1]   # largest first
-    two = sorted(order[:2])
-    # If the third axis has real spread too, it's genuinely 3D.
+def _detect_case(joint0, model=None):
+    """Decide between a 2D and 3D plot, and in 2D which axes to use.
+
+    A model whose hinges all share one axis, with no slide out of the
+    perpendicular plane, is planar by construction -- however much its
+    bodies are offset along the third axis.
+    """
+    if model is not None:
+        joints = model.dicts.get("joints", []) or []
+        hinges = np.array([np.asarray(j["axis"], float)
+                           for j in joints if j.get("type") == "hinge"])
+        slides = np.array([np.asarray(j["axis"], float)
+                           for j in joints if j.get("type") == "slide"])
+        if len(hinges):
+            ref = hinges[0] / np.linalg.norm(hinges[0])
+            parallel = np.all(np.abs(np.abs(hinges @ ref) - 1.0) < 1e-6)
+            in_plane = True if not len(slides) else np.all(np.abs(slides @ ref) < 1e-6)
+            if parallel and in_plane:
+                normal_axis = int(np.argmax(np.abs(ref)))
+                return "2D", sorted(a for a in range(3) if a != normal_axis)
+
+    spans = np.ptp(joint0, axis=0)
+    order = np.argsort(spans)[::-1]
     if spans[order[2]] > 0.3 * spans[order[1]]:
         return "3D", [0, 1, 2]
-    return "2D", list(two)
+    return "2D", sorted(order[:2])
 
-
-def _setup_axes(joint0,exp0, r, n_frames):
+def _setup_axes(joint0, exp0, r, n_frames, model=None):
     """Create figure/axes and set axis limits for standing vs animated cases."""
-    case_, non_zero_axes = _detect_case(joint0)
+    case_, non_zero_axes = _detect_case(joint0, model)
     if case_ == "2D":
         fig = plt.figure()
         ax = fig.add_subplot(111)
@@ -739,7 +755,7 @@ def plot_stick_figure(
     n_bodies = data["n_bodies"]
     n_frames = data["n_frames"]
 
-    fig, ax, case_, non_zero_axes = _setup_axes(joint_positions, marker_positions, None, n_frames)
+    fig, ax, case_, non_zero_axes = _setup_axes(joint_positions, marker_positions, None, n_frames, model=model)
 
     # Prepare expected markers first frame (standing) for limit computation
     exp0 = None
