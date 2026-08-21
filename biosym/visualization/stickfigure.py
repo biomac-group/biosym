@@ -269,8 +269,12 @@ def _compute_limits(case_, non_zero_axes, anim_joints, anim_sites, anim_exp, joi
         if anim_exp is not None:
             pos_list.append(anim_exp)
         all_pos = np.concatenate(pos_list, axis=1)  # (N, M, 3)
-        min_ = np.min(all_pos, axis=(0, 1)) - pad_ratio
-        max_ = np.max(all_pos, axis=(0, 1)) + pad_ratio
+        min_ = np.min(all_pos, axis=(0, 1))
+        max_ = np.max(all_pos, axis=(0, 1))
+        extent = float(np.max(max_ - min_))
+        pad = pad_ratio * extent if extent > 0 else pad_ratio
+        min_ = min_ - pad
+        max_ = max_ + pad
     else:  # standing
         stack = [joint0]
         if site0 is not None:
@@ -281,16 +285,19 @@ def _compute_limits(case_, non_zero_axes, anim_joints, anim_sites, anim_exp, joi
         min_ = np.min(all_pos, axis=0)
         max_ = np.max(all_pos, axis=0)
 
-        # Build per-axis padding: only X gets padding in standing mode
-        d = np.zeros_like(min_)
+        # Pad as a fraction of the model's own size, not an absolute distance:
+        # a fixed 1 m margin is invisible on a human and swamps a mouse.
+        extent = float(np.max(max_ - min_))
+        pad = pad_ratio * extent if extent > 0 else pad_ratio
         # X axis index: first displayed axis in 2D, or 0 in 3D
         x_idx = non_zero_axes[0] if case_ == "2D" else 0
-        y_idx = non_zero_axes[1] if case_ == "2D" else 0
-        min_[x_idx] -= pad_ratio
-        max_[x_idx] += pad_ratio
-        # Y
-        min_[y_idx] -= pad_ratio
-        max_[y_idx] += pad_ratio
+        # Y axis index: second displayed axis in 2D, or 1 in 3D. This was 0 in
+        # the 3D branch, so axis 0 got padded twice and axis 1 not at all.
+        y_idx = non_zero_axes[1] if case_ == "2D" else 1
+        min_[x_idx] -= pad
+        max_[x_idx] += pad
+        min_[y_idx] -= pad
+        max_[y_idx] += pad
 
     if case_ == "2D":
         return (min_[non_zero_axes[0]], max_[non_zero_axes[0]], min_[non_zero_axes[1]], max_[non_zero_axes[1]])
@@ -764,7 +771,7 @@ def plot_stick_figure(
 
     # Compute and set limits
     # Allow user override of padding; enlarge default for standing (single frame)
-    user_pad = kwargs.get("pad_ratio", 1 if n_frames == 1 else 0.2)
+    user_pad = kwargs.get("pad_ratio", 0.15 if n_frames == 1 else 0.2)
     limits = _compute_limits(case_, non_zero_axes, anim_joint_positions, anim_site_positions, anim_exp_markers,
                               joint_positions, site_positions, exp0, pad_ratio=user_pad)
     if case_ == "2D":
