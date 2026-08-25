@@ -24,7 +24,28 @@ class Constraint(BaseConstraint):
         self.nvar = settings.get("nvar")
 
         # We exclude certain dimensions from the periodicity constraint
-        self.exclude_dims = self.args.get("exclude", [])
+        # Named state fields to leave out, e.g. ["qd", "actuator_model"].
+        # Preferred over raw indices in `exclude`.
+        self.exclude_dims = list(self.args.get("exclude", []))
+        exclude_fields = self.args.get("exclude_fields", [])
+        if exclude_fields:
+            sizes = [
+                ("q", model.coordinates.n),
+                ("qd", model.speeds.n),
+                ("gc_model", model.contact_model.get_n_states()),
+                ("actuator_model", model.actuator_model.get_n_states()),
+            ]
+            known = [name for name, _ in sizes]
+            unknown = [f for f in exclude_fields if f not in known]
+            if unknown:
+                raise ValueError(
+                    f"periodicity: unknown exclude_fields {unknown}. Valid: {known}"
+                )
+            start = 0
+            for name, size in sizes:
+                if name in exclude_fields:
+                    self.exclude_dims.extend(range(start, start + size))
+                start += size
         self.dims = jnp.array([i for i in range(self.settings['nvpn']) if i not in self.exclude_dims])
 
         if args.get("symmetry", False):
