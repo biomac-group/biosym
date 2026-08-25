@@ -31,6 +31,20 @@ class Constraint(BaseConstraint):
             self.id_symmetry = jnp.array(get_symmetry_indices(self.model))
         else:
             self.id_symmetry = jnp.arange(self.settings["nvpn"])
+         
+        # `pairs_only` keeps one row per mirrored pair
+        # and drops the self-mapped entries for single-node case.
+        if args.get("pairs_only", False):
+            if not args.get("symmetry", False):
+                raise ValueError("periodicity: 'pairs_only' requires 'symmetry: true'.")
+            keep = [i for i in range(self.settings["nvpn"])
+                    if int(self.id_symmetry[i]) > i and i not in self.exclude_dims]
+            if not keep:
+                raise ValueError(
+                    "periodicity: 'pairs_only' found no mirrored pairs. Check that "
+                    "coordinate names use the '_r' / '_l' convention."
+                )
+            self.dims = jnp.array(keep)
 
         self.adaptive_h = settings.get("adaptive_h", False)
 
