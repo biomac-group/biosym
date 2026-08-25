@@ -226,6 +226,11 @@ class Collocation:
         self.nlp.add_option("max_iter", self.settings["settings"].get("max_iter", 1000))
         self.nlp.add_option("hessian_approximation", "limited-memory")
         self.nlp.add_option("print_timing_statistics", "yes")
+        if "obj_scaling_factor" in self.settings["settings"]:
+            self.nlp.add_option(
+                "obj_scaling_factor",
+                float(self.settings["settings"]["obj_scaling_factor"]),
+            )
         # Initialize iteration logger (will be None unless enabled)
         self.iteration_logger = None
         self.wall_time_setup = time.perf_counter() - _setup_start
