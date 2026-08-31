@@ -56,8 +56,10 @@ class HuntCrossley(BaseContact):
 
     def __init__(self, pairs, stiffness, dissipation,
                  static_friction, dynamic_friction, viscous_friction,
-                 transition_velocity=0.01, eps_depth=1e-4, eps_diss=5e-2,
-                 grad_bias=1e-1, **kwargs):
+                 transition_velocity=0.01, eps_diss=5e-2,
+                 eps_depth=1e-4, grad_bias=1e-1,
+                 phantom_force_fraction=1e-3, grad_bias_fraction=1e-4,
+                 **kwargs):
         super().__init__(pairs, **kwargs)
         self.k = float(stiffness)
         self.c = float(dissipation)
@@ -65,9 +67,19 @@ class HuntCrossley(BaseContact):
         self.ud = float(dynamic_friction)
         self.uv = float(viscous_friction)
         self.v_t = float(transition_velocity)
-        self.eps_depth = float(eps_depth)
         self.eps_diss = float(eps_diss)
-        self.grad_bias = float(grad_bias)
+
+        # eps_depth (a length) and grad_bias (a force per length) are both
+        # dimensional and both are numerical artefacts rather than physics, so
+        # a single absolute value is only ever right for one model size. The
+        # historical defaults are kept as the defaults, so existing models are
+        # unaffected; pass None to resolve them from body weight instead.
+        self._eps_depth_abs = None if eps_depth is None else float(eps_depth)
+        self._grad_bias_abs = None if grad_bias is None else float(grad_bias)
+        self.phantom_force_fraction = float(phantom_force_fraction)
+        self.grad_bias_fraction = float(grad_bias_fraction)
+        self.eps_depth = self._eps_depth_abs
+        self.grad_bias = self._grad_bias_abs
 
     # ------------------------------------------------------------------
     # States / constants: all parameters hardcoded.
@@ -119,10 +131,80 @@ class HuntCrossley(BaseContact):
 
         return force_normal + force_friction
 
+    def _resolve_scales(self, body_weight):
+        """
+            Turn the relative smoothing/bias settings into absolute values.
+        Both quantities are dimensional and both are artefacts rather than
+        physics, so what should be held fixed across models is the size of the
+        artefact relative to body weight, not the parameter itself.
+
+            eps_depth widens the smoothed positive part of the penetration, which
+        leaves a spurious f_n = k * (eps_depth/2)**1.5 at exactly zero depth.
+        Inverting that for a target force gives the expression below.
+
+            grad_bias multiplies the RAW depth, which is negative when the geometry
+        is clear of the ground, so it pulls every airborne contact downwards
+        with a force that grows without bound with height. Anchoring it to
+        body weight per sphere radius makes grad_bias_fraction read as the bias
+        force at one radius of clearance, as a fraction of body weight.
+
+            Set grad_bias=0.0 explicitly for a static problem: the term exists to
+        keep a gradient towards the ground alive during swing, and in a
+        standing problem it is pure noise on an otherwise flat objective.
+        """
+
+        radii = [float(getattr(f, "radius", 0.0)) for f, _ in self.pairs]
+        radii = [r for r in radii if r > 0.0]
+        r_ref = float(np.median(radii)) if radii else 1.0
+        n_pairs = max(len(self.pairs), 1)
+        bw = float(body_weight) if body_weight else 0.0
+
+        if self._eps_depth_abs is not None:
+            self.eps_depth = self._eps_depth_abs
+        elif bw > 0.0 and self.k > 0.0:
+            f_target = self.phantom_force_fraction * bw / n_pairs
+            self.eps_depth = 2.0 * (f_target / self.k) ** (2.0 / 3.0)
+            # Floor it so a very stiff contact cannot smooth so narrowly that
+            # the positive part becomes a kink again.
+            self.eps_depth = max(self.eps_depth, 1e-4 * r_ref)
+        else:
+            self.eps_depth = 1e-4
+
+        if self._grad_bias_abs is not None:
+            self.grad_bias = self._grad_bias_abs
+        elif bw > 0.0 and r_ref > 0.0:
+            self.grad_bias = self.grad_bias_fraction * bw / r_ref
+        else:
+            self.grad_bias = 1e-1
+
+    def contact_scales(self, body_weight=None):
+        """The resolved smoothing/bias values and what they cost, for logging."""
+        f0 = self.k * (0.5 * self.eps_depth) ** 1.5
+        out = {"eps_depth": self.eps_depth, "grad_bias": self.grad_bias,
+               "phantom_force_per_sphere": f0,
+               "phantom_force_total": f0 * len(self.pairs)}
+        if body_weight:
+            out["phantom_pct_bw"] = 100.0 * f0 * len(self.pairs) / body_weight
+        return out
+    
     # ------------------------------------------------------------------
     # Symbolic assembly.
     # ------------------------------------------------------------------
     def process_eom(self, model, **kwargs):
+        body_weight = kwargs.get("body_weight")
+        if body_weight is None:
+            try:
+                g = float(np.abs(model.default_constants.g).max())
+                body_weight = float(np.sum(model.default_constants.mass) * g)
+            except Exception:
+                body_weight = 0.0
+        self._resolve_scales(body_weight)
+        if self._eps_depth_abs is None or self._grad_bias_abs is None:
+            print(f"[HuntCrossley] body_weight={body_weight:.6g} N  "
+                  f"eps_depth={self.eps_depth:.4g} m  "
+                  f"grad_bias={self.grad_bias:.4g} N/m  "
+                  f"phantom={100*self.k*(0.5*self.eps_depth)**1.5*len(self.pairs)/max(body_weight,1e-12):.2f} % BW")
+
         self._build_geometries(model)
 
         body_keys = list(model.rigid_bodies.keys())
