@@ -89,6 +89,12 @@ class BiosymModel:
     and provides interfaces for optimization and simulation.
     """
 
+    # Extra slack added outside each coordinate's anatomical range, in degrees.
+    # 0 for prediction problems, where the .osim range is the real limit. Raise
+    # it for tracking, where measured data can sit slightly outside a nominal
+    # range and a hard bound would make the NLP infeasible.
+    coordinate_margin_deg = 15.0
+
     def __init__(
         self,
         definition_file: str,
@@ -1158,8 +1164,9 @@ class BiosymModel:
                 j_names = [j["name"] for j in self.dicts["joints"]]
                 idx = self.coordinates.names.index(name)
                 curr_joint = self.dicts["joints"][j_names.index(name[2:])]
-                xmin = curr_joint["range"][0] - np.deg2rad(15)  # Allow for some margin
-                xmax = curr_joint["range"][1] + np.deg2rad(15)
+                margin = np.deg2rad(getattr(self, "coordinate_margin_deg", 0.0))
+                xmin = curr_joint["range"][0] - margin
+                xmax = curr_joint["range"][1] + margin
                 x0 = self.default_states.q[idx]
             elif name.startswith("qd_"):
                 idx = self.speeds.names.index(name)
