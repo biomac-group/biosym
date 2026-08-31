@@ -24,6 +24,7 @@ class CoordinateActuator(BaseActuator):
         self.actuators = {a["name"]: a for a in actuator_dicts}
         self.n_actuators = len(self.actuators)
         self._defs = list(actuator_dicts)  # ordered, matches actuator_model order
+        self.optimal_force = jnp.array([float(a.get("optimal_force", 1.0)) for a in actuator_dicts])
         self.states = [f"torque_{name}" for name in self.actuators.keys()]
         self.state_vector = self.states
         self.bounds = {
@@ -66,7 +67,7 @@ class CoordinateActuator(BaseActuator):
         joint_idx = jnp.array([joint_names.index(a["joint"]) for a in self._defs])
 
         n_dof = model.coordinates.n
-        commanded = states.actuator_model  # one value per actuator, in _defs order
+        commanded = states.actuator_model * self.optimal_force  # one value per actuator, in _defs order
 
         if commanded.ndim == 1:
             out = jnp.zeros(n_dof)

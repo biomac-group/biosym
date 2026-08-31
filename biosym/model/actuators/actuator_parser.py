@@ -57,6 +57,7 @@ def _read_osim_coordinate(force):
         "joint": p.get("coordinate"),
         "min": float(p.get("min_control", -1e4)),
         "max": float(p.get("max_control",  1e4)),
+        "optimal_force": float(p.get("optimal_force", 1.0)),
     }
 
 def _read_osim_torque(force):
