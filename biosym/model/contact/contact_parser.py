@@ -90,19 +90,6 @@ _FORCE_LAWS = {
 # Force law assumed by the xml format when none is named in the file.
 _XML_DEFAULT_FORCE_LAW = "springdamper"
 
-# ----------------------------------------------------------------------
-# Overrides for parameters that exist in a force law but have no home in the
-# source file. OpenSim's HuntCrossleyForce carries no smoothing or bias
-# settings, so a model whose scale makes the defaults wrong has nowhere to say
-# so. Set these before load_model(); an empty dict leaves every law at its own
-# defaults, so this is inert unless used.
-#
-#   contact_parser.FORCE_LAW_OVERRIDES["huntcrossley"] = {
-#       "eps_depth": None,     # None -> resolve from body weight
-#       "grad_bias": 0.0,      # disable the towards-ground bias entirely
-#   }
-# ----------------------------------------------------------------------
-FORCE_LAW_OVERRIDES = {}
 
 # ----------------------------------------------------------------------
 # Stateful GC models: type name -> constructor(xml_root, body_weight) -> BaseContact.
@@ -291,14 +278,6 @@ def _tag_to_geometry_type(tag):
     the historical tag; anything else is assumed already a type name."""
     return "ContactPoint" if tag == "contact_point" else tag
 
-def _opt_float(value):
-    """Parse a force parameter that accepts None (meaning 'resolve at build
-    time') as well as a number. XML attributes are always strings, so the
-    literal 'none'/'auto' is how a file asks for the resolved value."""
-    if value is None or str(value).strip().lower() in ("none", "auto", ""):
-        return None
-    return float(value)
-
 def _read_xml_force_params(force_law, attr):
     """Read a feature's force parameters from xml attributes, as a hashable
     tuple of (name, value) pairs (so groups can be keyed on it). Each force law
@@ -318,10 +297,6 @@ def _read_xml_force_params(force_law, attr):
             ("dynamic_friction", float(attr("dynamic_friction", attr("mu", 0.0)))),
             ("viscous_friction", float(attr("viscous_friction", 0.0))),
             ("transition_velocity", float(attr("transition_velocity", 0.01))),
-            ("eps_depth", _opt_float(attr("eps_depth", "1e-4"))),
-            ("grad_bias", _opt_float(attr("grad_bias", "1e-1"))),
-            ("phantom_force_fraction", float(attr("phantom_force_fraction", 1e-3))),
-            ("grad_bias_fraction", float(attr("grad_bias_fraction", 1e-4))),
         )
     raise ValueError(
         f"Force law '{force_law}' is not readable from xml. Add a reader in "
@@ -408,9 +383,5 @@ def _parse_osim(contact_geometries, forces):
 def _assemble(groups):
     if not groups:
         raise ValueError("No contact models could be built from the provided data.")
-    models = []
-    for name, pairs, params in groups:
-        merged = dict(params)
-        merged.update(FORCE_LAW_OVERRIDES.get(name, {}))
-        models.append(_FORCE_LAWS[name](pairs, merged))
+    models = [_FORCE_LAWS[name](pairs, params) for name, pairs, params in groups]
     return models[0] if len(models) == 1 else multi_contact.MultiContact(models)
