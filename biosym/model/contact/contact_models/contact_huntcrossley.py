@@ -56,8 +56,8 @@ class HuntCrossley(BaseContact):
 
     def __init__(self, pairs, stiffness, dissipation,
                  static_friction, dynamic_friction, viscous_friction,
-                 transition_velocity=0.01, eps_depth=1e-4, eps_diss=5e-2,
-                 grad_bias=1e-1, **kwargs):
+                 transition_velocity=0.01, eps_depth=None, eps_diss=5e-2,
+                 grad_bias=None, **kwargs):
         super().__init__(pairs, **kwargs)
         self.k = float(stiffness)
         self.c = float(dissipation)
@@ -65,9 +65,9 @@ class HuntCrossley(BaseContact):
         self.ud = float(dynamic_friction)
         self.uv = float(viscous_friction)
         self.v_t = float(transition_velocity)
-        self.eps_depth = float(eps_depth)
+        self.eps_depth = eps_depth if eps_depth is None else float(eps_depth)
         self.eps_diss = float(eps_diss)
-        self.grad_bias = float(grad_bias)
+        self.grad_bias = grad_bias if grad_bias is None else float(grad_bias)
 
     # ------------------------------------------------------------------
     # States / constants: all parameters hardcoded.
@@ -123,6 +123,22 @@ class HuntCrossley(BaseContact):
     # Symbolic assembly.
     # ------------------------------------------------------------------
     def process_eom(self, model, **kwargs):
+        # eps_depth (m) and grad_bias (N/m) are smoothing constants, not
+        # physics. grad_bias acts on RAW depth, so it
+        # pulls a lifted foot toward the ground in proportion to its height.
+        # Scale them to the model unless the caller gave explicit values.
+        g_mag = float(np.abs(model.default_constants.g).max())
+        body_weight = float(np.sum(model.default_constants.mass) * g_mag)
+        char_length = float(
+            np.max(np.abs(model.default_constants.offset).reshape(-1, 3).sum(axis=1))
+        )
+        if body_weight <= 0 or char_length <= 0:      # degenerate model
+            body_weight, char_length = 700.0, 1.0
+        if self.eps_depth is None:
+            self.eps_depth = 1e-3 * char_length
+        if self.grad_bias is None:
+            self.grad_bias = 1e-4 * body_weight / char_length
+        
         self._build_geometries(model)
 
         body_keys = list(model.rigid_bodies.keys())
