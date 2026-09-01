@@ -250,7 +250,10 @@ def objfun(states_list, globals_dict, model, pos_fn, settings, info):
             # limb is well flexed. The determinant differentiates cleanly,
             # unlike an SVD at coincident singular values.
             w = jnp.sqrt(jnp.abs(jnp.linalg.det(gram)) + info["eps"] ** 2)
-            total = total + jnp.power(info["w_ref"] / w, info["exponent"])
+            # eps floors w, so w_ref/w tops out at 1/eps_frac (1000 by
+            # default). Dividing by that ceiling puts the term on 0..1, with
+            # 1 at an exact singularity, independent of the eps choice.
+            total = total + jnp.power(info["eps"] / w, info["exponent"])
         return total / info["n_limbs"]
 
     q = jnp.asarray(s.q)

@@ -167,4 +167,7 @@ def objfun(states_list, globals_dict, model, force_fn, settings, info):
     # would overflow.
     hinge = jnp.logaddexp(0.0, info["beta"] * shortfall) / info["beta"]
 
-    return jnp.sum(jnp.square(hinge)) / info["n_contacts"]
+    # Normalised by f_min**2, the value of the hinge when a contact carries
+    # nothing at all, so the term runs 0 (satisfied) to 1 (fully unloaded)
+    # regardless of how f_min is set.
+    return jnp.sum(jnp.square(hinge / info["f_min"])) / info["n_contacts"]
