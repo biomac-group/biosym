@@ -23,6 +23,22 @@ class Constraint(BaseConstraint):
         self.settings["nvpn"] = len(model.state_vector)
         self.nvar = settings.get("nvar")
 
+    def _speed_col(self):
+        """Index of the forward-translation coordinate within q."""
+        name = self.args.get("speed_coordinate")
+        names = self.model.coordinates.names
+        if name is not None:
+            key = name if name.startswith("q_") else f"q_{name}"
+            if key not in names:
+                raise ValueError(
+                    f"speed: unknown coordinate '{name}'. Available: {names}")
+            return names.index(key)
+        for i, n in enumerate(names):
+            if n.endswith("_tx"):
+                return i
+        raise ValueError(
+            "speed: no '_tx' coordinate found; set 'speed_coordinate' explicitly.")
+    
     def _get_info(self):
         """
         Get information about the dynamics constraint.
@@ -35,7 +51,12 @@ class Constraint(BaseConstraint):
             "required_variables": {"states": ["model"], "constants": ["model"]},
             "nnz": self.get_nnz(),
             "ncons": self.get_n_constraints(),
-            "speed_var_idx": self.model.coordinates.n,
+            # Which coordinate's velocity "speed" refers to. The default
+            # assumes coordinate 0 is forward translation, which holds for
+            # gait2d but not for models whose floating base lists rotation
+            # first -- there it would constrain the pelvis to spin at the
+            # travel speed, which periodicity then contradicts.
+            "speed_var_idx": self.model.coordinates.n + self._speed_col(),
         }
 
     def get_confun(self):
