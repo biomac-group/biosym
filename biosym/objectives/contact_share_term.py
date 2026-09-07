@@ -10,27 +10,51 @@ from biosym.objectives.base_objective import BaseObjective
 
 class Objective(BaseObjective):
     """
-    Objective term penalising contact points that carry no load.
+    Objective term penalising contacts that carry too little load.
 
-    A standing or walking animal supports itself on all of its feet. This term
-    penalises any named contact point whose vertical ground reaction, averaged
-    over the cycle, falls below a minimum share of body weight. It is one-sided
-    and exactly zero once every named contact meets the threshold; it does
-    not prescribe how load is shared among the contacts that do bear weight. 
-    Which contacts are named is the modelling assumption, and it lives in the
-    configuration rather than here.
+    Two claims can be made here, and they are different enough that mixing
+    them in one formula would make neither checkable. `mode` picks which.
 
-    During walking a swing limb must carry zero, so an instantaneous penalty 
-    would fight locomotion itself --> Averaged over a stride
-    For a single-node standing problem the average is the instant.
+    mode = "share" (default)
+        Every named contact must carry at least `f_min` of body weight
+        "averaged over the cycle". 
+        A standing animal supports itself on all determined feet, and a walking one
+        still loads each of them at some point in the stride. The average is
+        what makes it usable during locomotion; a swing limb carries zero
+        at any single instant, so an instantaneous version would fight
+        walking itself. For a single-node standing problem the average is
+        the instant.
+
+        The cycle average is also this mode's blind spot: one brief hard
+        impact satisfies it exactly as well as continuous support, so it
+        does not distinguish a walk from a hop.
+
+    mode = "support"
+        At *every node*, the named contacts together must carry at least
+        `f_min` of body weight. This is the "never airborne" claim, and it
+        is what separates a walk from a hop or a bound: during a flight
+        phase the total is zero, so no amount of averaging can hide it. It
+        says nothing about which limb is down, so it prejudges neither the
+        footfall pattern nor the gait, only that something is supporting
+        the animal at all times.
+
+    Both modes are one-sided and exactly zero once the requirement is met;
+    neither prescribes how load is shared among the contacts that do bear
+    it. Which contacts are named is the modelling assumption, and it lives
+    in the configuration rather than here.
 
     Parameters
     ----------
     contacts : list of str
-        Names of the contact geometries to penalise.
+        Names of the contact geometries to include.
+    mode : {"share", "support"}, optional
+        Which claim to enforce, as above. Default "share".
     f_min : float, optional
-        Minimum cycle-averaged vertical force per named contact, as a fraction
-        of body weight. Default 0.05.
+        Minimum vertical force as a fraction of body weight: per contact and
+        cycle-averaged in "share" mode, summed over contacts and per node in
+        "support" mode. Default 0.05, which suits "share"; "support" wants
+        something nearer 0.3, since it is a total across limbs rather than a
+        per-limb share.
     beta : float, optional
         Sharpness of the smoothed hinge, in units of 1/(fraction of body
         weight). Default 200. A plain max(0, .) has a kink at the threshold
@@ -58,7 +82,7 @@ class Objective(BaseObjective):
         if not wanted:
             raise ValueError(
                 "contact_share_term needs a 'contacts' list naming the contact "
-                f"geometries to penalise. Available: {available}"
+                f"geometries to include. Available: {available}"
             )
         missing = [c for c in wanted if c not in available]
         if missing:
@@ -66,11 +90,22 @@ class Objective(BaseObjective):
                 f"contact_share_term: unknown contacts {missing}. Available: {available}"
             )
 
+        self.mode = str(kwargs.get("mode", "share")).lower()
+        if self.mode not in ("share", "support"):
+            raise ValueError(
+                f"contact_share_term: unknown mode '{self.mode}'. "
+                "Valid options: 'share' (per contact, cycle-averaged), "
+                "'support' (total across contacts, per node)."
+            )
+
         self.contacts = list(wanted)
         self.rows = jnp.array([available.index(c) for c in wanted], dtype=jnp.int32)
         self.f_min = float(kwargs.get("f_min", 0.05))
-        self.beta = float(kwargs.get("beta", 200.0))
+        self.beta = float(kwargs.get("beta", 200))
+        self.eps = float(kwargs.get("eps", 1e-2))
         self.axis = int(kwargs.get("axis", 1))
+        if self.f_min <= 0:
+            raise ValueError("contact_share_term: f_min must be positive.")
 
         g_mag = float(np.abs(model.default_constants.g).max())
         self.body_weight = float(np.sum(model.default_constants.mass) * g_mag)
@@ -82,12 +117,14 @@ class Objective(BaseObjective):
     def _get_info(self):
         return {
             "name": os.path.splitext(os.path.basename(__file__))[0],
-            "description": "Penalises contact points carrying less than a minimum "
+            "description": "Penalises contacts carrying less than a minimum "
                            "share of body weight.",
             "required_variables": {"states": ["model"], "constants": ["model"]},
             "rows": self.rows,
+            "mode": self.mode,
             "f_min": self.f_min,
             "beta": self.beta,
+            "eps":self.eps,
             "axis": self.axis,
             "body_weight": self.body_weight,
             "n_contacts": len(self.contacts),
@@ -126,22 +163,15 @@ def _materialise(states, model):
     return states.replace(**fills) if fills else states
 
 
-def objfun(states_list, globals_dict, model, force_fn, settings, info):
-    """
-    Evaluate the objective function.
+def node_shares(states_list, model, force_fn, settings, info):
+    """Vertical force at each named contact, per node, as a fraction of BW.
 
-    param states_list: States for every node.
-    param globals_dict: Global variables (unused: this term has no explicit
-        time or speed dependence -- the cycle average is over nodes).
-    param model: biosym model object.
-    param force_fn: The contact model's lambdified per-contribution forces.
-    param settings: Settings for the objective function.
-    param info: Information about the objective function.
-    return: The evaluated value of the objective function.
+    Shape (n_nodes, n_contacts). Shared by the objective here and by the
+    contact_share constraint, so the two can never drift apart in what they
+    measure -- only in how they penalise it.
     """
     s = states_list.states if hasattr(states_list, "states") else states_list
-    constants = model.default_constants
-    c_flat = constants.filter("model").flatten()
+    c_flat = model.default_constants.filter("model").flatten()
     nnodes = settings["nnodes"]
 
     def node_forces(node_states):
@@ -151,23 +181,46 @@ def objfun(states_list, globals_dict, model, force_fn, settings, info):
 
     q = jnp.asarray(s.q)
     if q.ndim == 1:
-        mean_force = node_forces(s)
+        fy = node_forces(s)[None, :]
     else:
-        # Mean over nodes, not per-node penalties summed: a foot may carry
-        # nothing at any single instant of a stride without that being a fault.
-        mean_force = jnp.mean(
-            jnp.stack([node_forces(s[k]) for k in range(nnodes)]), axis=0
-        )
+        # vmap rather than a Python loop over nodes: the loop would inline one
+        # copy of the contact force expression per node into the traced graph,
+        # so compile time (and the gradient's) grows linearly with nnodes --
+        # minutes at 20 nodes. vmap traces the body once and batches it.
+        fy = jax.vmap(node_forces)(s[:nnodes])
+    return fy / info["body_weight"]
 
-    shortfall = info["f_min"] - mean_force / info["body_weight"]
 
-    # Smoothed hinge: ~shortfall where the contact is underloaded, ~0 where it
-    # is not, and differentiable across the threshold. jnp.logaddexp keeps this
-    # stable for large positive beta*shortfall, where a naive log(1 + exp(.))
-    # would overflow.
-    hinge = jnp.logaddexp(0.0, info["beta"] * shortfall) / info["beta"]
+def shortfall(shares, info):
+    """How far short of the requirement each row falls, positive when unmet.
 
-    # Normalised by f_min**2, the value of the hinge when a contact carries
-    # nothing at all, so the term runs 0 (satisfied) to 1 (fully unloaded)
-    # regardless of how f_min is set.
-    return jnp.sum(jnp.square(hinge / info["f_min"])) / info["n_contacts"]
+    "share" gives one row per contact (its cycle mean); "support" gives one
+    row per node (the total across contacts at that node).
+    """
+    if info["mode"] == "share":
+        return info["f_min"] - jnp.mean(shares, axis=0)
+    return info["f_min"] - jnp.sum(shares, axis=1)
+
+
+def objfun(states_list, globals_dict, model, force_fn, settings, info):
+    """
+    Evaluate the objective function.
+
+    param states_list: States for every node.
+    param globals_dict: Global variables (unused: this term has no explicit
+        time or speed dependence -- any averaging is over nodes).
+    param model: biosym model object.
+    param force_fn: The contact model's lambdified per-contribution forces.
+    param settings: Settings for the objective function.
+    param info: Information about the objective function.
+    return: The evaluated value of the objective function.
+    """
+    shares = node_shares(states_list, model, force_fn, settings, info)
+    short = shortfall(shares, info)
+
+    u = short / info["f_min"]          # 0 when exactly met, 1 when nothing carried
+    b = info["beta"]
+    num = jnp.logaddexp(0.0, b * u) / b                          # smooth max(0, u)
+    den = jnp.logaddexp(0.0, b * (1.0 - u)) / b + info["eps"]    # smooth max(0, 1-u)
+
+    return jnp.mean(jnp.square(num / den))
