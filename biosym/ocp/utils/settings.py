@@ -230,9 +230,19 @@ def process_collocation_settings(model, settings):
             settings["bounds"][section] = settings["bounds"][section].replace(qd=qd_val)
 
     if settings["bounds"]["start_at_origin"]:
-        q_min = settings["bounds"]["min"].q.at[0, 0].set(0)
+        # Coordinate 0 is forward translation only for gait2d-style models.
+        # This model's floating base lists rotation first, so a hardcoded 0
+        # would pin the pelvis pitch instead. Find the coordinate the same way
+        # speed.py does.
+        _names = model.coordinates.names
+        _tx = next((i for i, n in enumerate(_names) if n.endswith("_tx")), None)
+        if _tx is None:
+            raise ValueError(
+                "start_at_origin: no '_tx' coordinate found in "
+                f"{_names}. Set start_at_origin: false for this model.")
+        q_min = settings["bounds"]["min"].q.at[0, _tx].set(0)
         settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
-        q_max = settings["bounds"]["max"].q.at[0, 0].set(0)
+        q_max = settings["bounds"]["max"].q.at[0, _tx].set(0)
         settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
 
     if model.actuator_model.get_n_states() > 0:
