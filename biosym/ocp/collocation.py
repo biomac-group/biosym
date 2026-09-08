@@ -191,8 +191,17 @@ class Collocation:
             lb,
             globals_=ig_globals,
         )
-        cl = np.zeros(m)
-        cu = np.zeros(m)
+        # Per-constraint bounds, assembled in Constraints from each
+        # constraint's get_bounds(). Defaults to zeros, i.e. the equality
+        # form used before bounds were per-constraint.
+        cl = np.asarray(getattr(self.constraints, "cl", np.zeros(m)), dtype=float)
+        cu = np.asarray(getattr(self.constraints, "cu", np.zeros(m)), dtype=float)
+        if cl.shape != (m,) or cu.shape != (m,):
+            raise ValueError(
+                f"Constraint bounds have shape {cl.shape}/{cu.shape}, expected ({m},). "
+                "Check that each constraint's get_bounds() returns "
+                "get_n_constraints() entries."
+            )
 
         self.nlp = cyipopt.Problem(
             n=n,
