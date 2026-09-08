@@ -61,8 +61,11 @@ class Constraints:
         self.required_variables = {"states": [], "constants": [], "calculated": []}
         self.weights = []
         self.c_start, self.nnz_start = [0], [0]  # First constraint starts at 0
+        self.cl, self.cu = [], []
         for constraint in settings.get("constraints", []):
             self.add_constraint(constraint.get("name"), constraint.get("weight", 1.0), constraint.get("args"))
+        self.cl = np.concatenate(self.cl) if self.cl else np.zeros(0)
+        self.cu = np.concatenate(self.cu) if self.cu else np.zeros(0)
         self.nnz_start, self.c_start = (
             np.cumsum(self.nnz_start, dtype=int).tolist(),
             np.cumsum(self.c_start, dtype=int).tolist(),
@@ -149,6 +152,13 @@ class Constraints:
         self.constraint_functions.append(constraint.get_confun())
         self.jacobian_functions.append(constraint.get_jacobian())
         self._constraints.append(constraint)
+        # Constraints predating get_bounds fall back to an equality at zero.
+        if hasattr(constraint, "get_bounds"):
+            cl_i, cu_i = constraint.get_bounds()
+        else:
+            cl_i = cu_i = np.zeros(info["ncons"])
+        self.cl.append(np.asarray(cl_i, dtype=float).reshape(-1))
+        self.cu.append(np.asarray(cu_i, dtype=float).reshape(-1))
 
         if isinstance(weight, (int, float)):
             self.weights.append(float(weight))
