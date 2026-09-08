@@ -4,4 +4,6 @@ __all__ = [
     "dynamics",
     "periodicity",
     "speed",
+    "contact_share",
+    "com_height",
 ]
