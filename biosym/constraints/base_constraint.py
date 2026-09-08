@@ -1,5 +1,5 @@
 import abc
-
+import numpy as np
 
 class BaseConstraint(abc.ABC):
     """
@@ -28,6 +28,22 @@ class BaseConstraint(abc.ABC):
             "required_variables": None,
             "nnz": self.get_nnz(),
         }
+
+    def get_bounds(self):
+        """Lower and upper bounds for this constraint's rows.
+
+        Defaults to an equality at zero (cl = cu = 0), which is what every
+        biosym constraint did before bounds existed, so subclasses that do
+        not override this are unaffected.
+
+        Override to state a one-sided inequality: return (zeros, +inf) for
+        "residual >= 0", or (-inf, zeros) for "residual <= 0". Use 2e19 for
+        infinity, which is IPOPT's convention.
+
+        return: (cl, cu), each an array of length get_n_constraints().
+        """
+        n = self.get_n_constraints()
+        return np.zeros(n), np.zeros(n)
 
     @abc.abstractmethod
     def get_confun(self, *args, **kwargs):
