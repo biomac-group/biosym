@@ -6,4 +6,5 @@ __all__ = [
     "speed",
     "contact_share",
     "com_height",
+    "bilateral_symmetry",
 ]
