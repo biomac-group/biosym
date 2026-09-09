@@ -24,48 +24,13 @@ class Constraint(BaseConstraint):
         self.nvar = settings.get("nvar")
 
         # We exclude certain dimensions from the periodicity constraint
-        # Named state fields to leave out, e.g. ["qd", "actuator_model"].
-        # Preferred over raw indices in `exclude`.
-        self.exclude_dims = list(self.args.get("exclude", []))
-        exclude_fields = self.args.get("exclude_fields", [])
-        if exclude_fields:
-            sizes = [
-                ("q", model.coordinates.n),
-                ("qd", model.speeds.n),
-                ("gc_model", model.contact_model.get_n_states()),
-                ("actuator_model", model.actuator_model.get_n_states()),
-            ]
-            known = [name for name, _ in sizes]
-            unknown = [f for f in exclude_fields if f not in known]
-            if unknown:
-                raise ValueError(
-                    f"periodicity: unknown exclude_fields {unknown}. Valid: {known}"
-                )
-            start = 0
-            for name, size in sizes:
-                if name in exclude_fields:
-                    self.exclude_dims.extend(range(start, start + size))
-                start += size
+        self.exclude_dims = self.args.get("exclude", [])
         self.dims = jnp.array([i for i in range(self.settings['nvpn']) if i not in self.exclude_dims])
 
         if args.get("symmetry", False):
             self.id_symmetry = jnp.array(get_symmetry_indices(self.model))
         else:
             self.id_symmetry = jnp.arange(self.settings["nvpn"])
-         
-        # `pairs_only` keeps one row per mirrored pair
-        # and drops the self-mapped entries for single-node case.
-        if args.get("pairs_only", False):
-            if not args.get("symmetry", False):
-                raise ValueError("periodicity: 'pairs_only' requires 'symmetry: true'.")
-            keep = [i for i in range(self.settings["nvpn"])
-                    if int(self.id_symmetry[i]) > i and i not in self.exclude_dims]
-            if not keep:
-                raise ValueError(
-                    "periodicity: 'pairs_only' found no mirrored pairs. Check that "
-                    "coordinate names use the '_r' / '_l' convention."
-                )
-            self.dims = jnp.array(keep)
 
         self.adaptive_h = settings.get("adaptive_h", False)
 
