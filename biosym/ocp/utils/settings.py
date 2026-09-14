@@ -234,16 +234,41 @@ def process_collocation_settings(model, settings):
         # This model's floating base lists rotation first, so a hardcoded 0
         # would pin the pelvis pitch instead. Find the coordinate the same way
         # speed.py does.
-        _names = model.coordinates.names
-        _tx = next((i for i, n in enumerate(_names) if n.endswith("_tx")), None)
-        if _tx is None:
-            raise ValueError(
-                "start_at_origin: no '_tx' coordinate found in "
-                f"{_names}. Set start_at_origin: false for this model.")
-        q_min = settings["bounds"]["min"].q.at[0, _tx].set(0)
-        settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
-        q_max = settings["bounds"]["max"].q.at[0, _tx].set(0)
-        settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
+        # Per-coordinate pinning. `bounds.fix` maps coordinate names to values and
+        # clamps them at every node.
+        # This exists to remove degrees of freedom whose determinant is not
+        # mechanical. A neck angle is set by gaze, a tail by balance or signalling;
+        # no cost built from joint torques and contact forces can predict either,
+        # so leaving them free does not make the problem assumption-free -- it lets
+        # a term that has no business deciding them decide them anyway, and that
+        # error then propagates into the limbs through the shared equilibrium.
+        # Pinning is the smaller commitment.
+        fix = settings["bounds"].get("fix") or {}
+        if fix:
+            coord_names = list(model.coordinates.names)
+            q_min = settings["bounds"]["min"].q
+            q_max = settings["bounds"]["max"].q
+            for key, value in fix.items():
+                bio = key if key.startswith("q_") else f"q_{key}"
+                if bio not in coord_names:
+                    raise ValueError(
+                        f"bounds.fix: '{bio}' is not a coordinate of this model. "
+                        f"Available: {coord_names}")
+                i = coord_names.index(bio)
+                val = float(value)
+                lo, hi = float(jnp.min(q_min[:, i])), float(jnp.max(q_max[:, i]))
+                if not lo - 1e-9 <= val <= hi + 1e-9:
+                    raise ValueError(
+                        f"bounds.fix: {bio} = {val} lies outside the model range "
+                        f"[{lo}, {hi}].")
+                # A narrow band rather than an exact equality: IPOPT's barrier
+                # needs an interior to push off. Same 1e-8 slack the nnodes == 1
+                # branch above uses for qd.
+                q_min = q_min.at[:, i].set(val - 1e-8)
+                q_max = q_max.at[:, i].set(val + 1e-8)
+                print(f"bounds.fix: {bio} pinned at {val}")
+            settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
+            settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
 
     if model.actuator_model.get_n_states() > 0:
         for bound in ["min", "max"]:
