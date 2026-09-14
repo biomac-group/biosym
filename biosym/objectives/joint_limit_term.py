@@ -56,6 +56,7 @@ class Objective(BaseObjective):
 
         self.band = float(kwargs.get("band", 0.1))
         self.beta = float(kwargs.get("beta", 20.0))
+        self.eps_mid = float(kwargs.get("eps_mid", 0.01))
         if not 0.0 < self.band <= 0.5:
             raise ValueError(
                 f"joint_limit_term: band must be in (0, 0.5]; got {self.band}. "
@@ -117,6 +118,7 @@ class Objective(BaseObjective):
             "q_span": self.q_span,
             "band": self.band,
             "beta": self.beta,
+            "eps_mid": self.eps_mid,
             "n_coordinates": len(self.coordinates),
         }
 
@@ -151,7 +153,14 @@ def objfun(states_list, globals_dict, settings, info):
     # Position within the range, 0 at the lower limit and 1 at the upper, so
     # the distance below is a pure fraction and both ends are symmetric.
     u = (q - info["q_min"][None, :]) / info["q_span"][None, :]
-    d = jnp.minimum(u, 1.0 - u)                      # fraction to nearest limit
+    # min(u, 1-u) is 0.5 - |u - 0.5|, so the only kink lives in the absolute
+    # value, at mid-range. sqrt(x^2 + eps^2) rounds it off: the gradient passes
+    # smoothly through zero there instead of reversing sign. At band 0.5 the
+    # term's attractor sits on that corner, so smoothing it matters more than
+    # it does at band 0.1. The value reads low by eps at mid-range and by far
+    # less anywhere else.
+    e = info["eps_mid"]
+    d = 0.5 - jnp.sqrt(jnp.square(u - 0.5) + e * e)   # fraction to nearest limit
 
     # How far into the penalised band the coordinate has come: 0 at the band
     # edge, 1 at the limit, negative (and hinged away) anywhere further in.
