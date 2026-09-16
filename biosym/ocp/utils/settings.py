@@ -264,8 +264,8 @@ def process_collocation_settings(model, settings):
                 # A narrow band rather than an exact equality: IPOPT's barrier
                 # needs an interior to push off. Same 1e-8 slack the nnodes == 1
                 # branch above uses for qd.
-                q_min = q_min.at[:, i].set(val - 1e-8)
-                q_max = q_max.at[:, i].set(val + 1e-8)
+                q_min = q_min.at[:, i].set(val - 1e-4)
+                q_max = q_max.at[:, i].set(val + 1e-4)
                 print(f"bounds.fix: {bio} pinned at {val}")
             settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
             settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
