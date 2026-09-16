@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from jax import lax
 
 from biosym.objectives.base_objective import BaseObjective
-from biosym.ocp.utils import get_row_FK
+from biosym.constraints.dynamics import _materialize
 
 
 def _build_marker_arrays(tracking_data, names, n_nodes, force_2d):
@@ -148,6 +148,7 @@ class Objective(BaseObjective):
             "force_2d": self.movement_2d,
             "eps": eps,
             "fk_marker": self.model.run.get("FK_marker"),
+            "model": self.model,
             "default_constants": self.model.default_constants,
             "n_markers_total": len(base_names),
             "tracked_markers": tracked_markers,
@@ -207,7 +208,7 @@ def objfun(states, globals_, settings, info):
 
     def fk_step(i):
         # Extract a single-timepoint state; constants are fixed model defaults.
-        single = get_row_FK(states, i)
+        single = _materialize(states[i], settings["model"])
         return fk_marker(single, default_constants)
     # Map FK over time points
     pos_all = lax.map(lambda i: fk_step(i), jnp.arange(N, dtype=jnp.int32))

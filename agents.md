@@ -35,3 +35,5 @@ def example_function(arg_one, arg_two):
 
 Keep parameter and return descriptions specific to the function, and include only
 sections that apply.
+
+- **Changelog**: When making changes to the codebase, update the changelog accordingly in the section for the next version bump. The changelog is located in "CHANGELOG.md". Ensure that the changelog entry is clear, concise, and accurately reflects the changes made.

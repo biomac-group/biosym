@@ -75,13 +75,13 @@ class Objective(BaseObjective):
             )
 
         # exclude certain coordinates from tracking
-        exclude_names = {str(name) for name in kwargs.get("exclude", [])}
+        exclude_names = {str(name).removeprefix("q_") for name in (kwargs.get("exclude") or [])}
 
         # build list of tracked indices (relative to coordinate slice)
         tracked_indices = [
             i
             for i, name in enumerate(self.initial_joints)
-            if name not in exclude_names
+            if str(name).removeprefix("q_") not in exclude_names
         ]
         self.tracked_indices = tuple(tracked_indices)  # store as tuple for immutability
         self.joints = [self.initial_joints[i] for i in self.tracked_indices]
@@ -158,6 +158,6 @@ def objfun(states, globals_, settings, info):
     q_sim = states.q[: info["n_nodes"], info["tracked_indices"]]
 
     # Weighted squared error
-    error = (q_sim - q_exp) ** 2 #/ q_var
+    error = (q_sim - q_exp) ** 2 / q_var
 
     return jnp.mean(error)

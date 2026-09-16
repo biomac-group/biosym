@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from biosym.constraints.dynamics import calc_forces
 from biosym.objectives.base_objective import BaseObjective
 
 
@@ -86,6 +87,7 @@ class Objective(BaseObjective):
         self.obj_settings = {
             "grf_exp": self.grf_exp,
             "grf_var": self.grf_var,
+            "constants": self.model.default_constants,
         }
 
     def _get_info(self):
@@ -104,6 +106,7 @@ class Objective(BaseObjective):
         """Return the objective function."""
         fun = partial(
             objfun,
+            model=self.model,
             settings=self.obj_settings,
             info=self._get_info(),
         )
@@ -113,6 +116,7 @@ class Objective(BaseObjective):
         """Return the gradient of the objective function."""
         fun = partial(
             objfun,
+            model=self.model,
             settings=self.obj_settings,
             info=self._get_info(),
         )
@@ -120,22 +124,38 @@ class Objective(BaseObjective):
         return jax.jit(jax.grad(fun, argnums=[0, 1]))
 
 
-def objfun(states, globals_, settings, info):
+def objfun(states, globals_, model, settings, info):
     """
-    Objective function: Track GRF velocity forces (only) vs experimental mean/var.
+    Compute variance-weighted error for selected ground reaction forces.
 
-    Only tracks velocity forces (_v), excludes points (_p) and torques.
+    Parameters
+    ----------
+    states : States
+        Batched optimization states. Contact forces are derived per node.
+    globals_ : Globals
+        Global optimization variables, unused by this objective.
+    model : Model
+        Model providing contact and actuator functions.
+    settings : dict
+        Experimental force means, variances, and fixed model constants.
+    info : dict
+        Number of tracking nodes and model force indices in selection order.
 
-    Experimental and simulated columns share the explicit YAML selection order.
-    Model-force indices are resolved before JAX compilation.
+    Returns
+    -------
+    jax.Array
+        Scalar mean squared force error divided by experimental variance.
     """
 
     # read expected values from settings passed in
     grf_exp = settings["grf_exp"]
     grf_var = settings["grf_var"]
 
-    # Simulated GRFs from the structured state vector.
-    grf_sim = states.ext_forces[: info["n_nodes"], jnp.asarray(info["grf_indices"])]
+    # Derive contact forces from the current optimization states.
+    filled = jax.vmap(calc_forces, in_axes=(0, None, None))(
+        states[: info["n_nodes"]], model, settings["constants"]
+    )
+    grf_sim = filled.ext_forces[:, jnp.asarray(info["grf_indices"])]
 
     # Weighted squared error
     error = (grf_sim - grf_exp) ** 2 / grf_var
