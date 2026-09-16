@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+* Added ``scripts/benchmark_omp_gait2d.py`` to compare standing and walking gait2d IPOPT solve times, iteration counts, and time per iteration with the default OpenMP setting and ``OMP_NUM_THREADS=1``.
+
 ## [0.1.7]
 
 * Unified the `dynamics` constraint: removed the separate `actuators` and `ground_contact` constraint modules (and `dynamics_unified.py`), folding their logic into a single expanded `dynamics.py` constraint. Example YAMLs and the `gait2d.py` example script were updated to drop the now-redundant constraint entries.
