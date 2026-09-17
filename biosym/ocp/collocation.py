@@ -215,14 +215,29 @@ class Collocation:
 
         self.nlp.add_option("mu_strategy", "adaptive")
         self.nlp.add_option("tol", float(self.settings["settings"].get("tol", 1e-5)))
-        for option in ["acceptable_tol", 
+
+        for option in ["acceptable_tol",
                        "acceptable_constr_viol_tol",
-                       "acceptable_dual_inf_tol"]:
+                       "acceptable_dual_inf_tol",
+                       "acceptable_compl_inf_tol",
+                       "acceptable_obj_change_tol"]:
             if option in self.settings["settings"]:
                 self.nlp.add_option(
                     option,
-                    float(self.settings["settings"].get(option, 1e-5)),
+                    float(self.settings["settings"][option]),
                 )
+        # Integer option, so it cannot go through the float loop above.
+        # IPOPT requires the acceptable criteria to hold for this many
+        # CONSECUTIVE iterations; the default of 15 is easily reset by a
+        # single dual-infeasibility spike, which on contact problems can leave
+        # the solver parked at a point that already satisfies every acceptable
+        # tolerance.
+        if "acceptable_iter" in self.settings["settings"]:
+            self.nlp.add_option(
+                "acceptable_iter",
+                int(self.settings["settings"]["acceptable_iter"]),
+            )
+
         self.nlp.add_option(
             "constr_viol_tol",
             float(self.settings["settings"].get("constr_viol_tol", 1)),
@@ -240,6 +255,15 @@ class Collocation:
                 "obj_scaling_factor",
                 float(self.settings["settings"]["obj_scaling_factor"]),
             )
+        # Any remaining IPOPT option, passed through verbatim. Lets a setup
+        # file reach options this method does not name individually without a
+        # code change each time. Placed last so it can override the defaults
+        # set above. Types matter to IPOPT -- integer, numeric and string
+        # options are distinct -- so the value's Python type is preserved
+        # rather than coerced to float as the loops above do.
+        for key, value in (self.settings["settings"].get("ipopt_options") or {}).items():
+            self.nlp.add_option(key, value)
+        
         # Initialize iteration logger (will be None unless enabled)
         self.iteration_logger = None
         self.wall_time_setup = time.perf_counter() - _setup_start
