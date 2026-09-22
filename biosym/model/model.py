@@ -208,7 +208,12 @@ class BiosymModel:
                     if "scale" in actuators_cfg:
                         self._apply_actuator_scale_overrides(actuators_cfg["scale"])
                 if "joints" in cfg["model"]["additional_parameters"]:
-                    pass  # Joint limits not implemented yet # Limit actuators is also an actuator in the end
+                    # Per-joint passive parameters (damping, range-limit spring,
+                    # in-range spring). Written into the flat joint dicts before
+                    # _create_dictionaries builds PassiveTorques from them.
+                    # See _apply_joint_overrides.
+                    self._apply_joint_overrides(
+                        parser, cfg["model"]["additional_parameters"]["joints"])
 
         self.run = {}
         self._create_dictionaries(parser)
@@ -327,8 +332,56 @@ class BiosymModel:
                 parser.external_forces_bodies = gc_model.get_bodies()
 
         print("Successfully translated OpenSim model to Biosym standard.")
-         
-        
+
+    # Keys a yaml wrapper may set per joint under
+    # model.additional_parameters.joints. Anything else is rejected, so a typo
+    # fails loudly instead of silently doing nothing.
+    _JOINT_OVERRIDE_KEYS = ("damping", "stiffness", "spring_stiffness",
+                            "spring_ref")
+
+    def _apply_joint_overrides(self, parser, joints_cfg):
+        """Write per-joint passive parameters from a yaml wrapper into the joints.
+
+        Works for any source format (.osim or .xml), since it edits the flat
+        joint dicts that every parser produces, before PassiveTorques is built.
+        Opt-in: a wrapper without a `joints` block changes nothing.
+
+        Example wrapper (Models/mouse_20dof.yaml):
+
+            model:
+              name: mouse_20dof.osim
+              additional_parameters:
+                joints:
+                  knee_r_rz:
+                    spring_stiffness: 5.0e-4     # N.m/rad, acts everywhere
+                    spring_ref: -1.5708          # rad, neutral angle
+                    damping: 5.0e-6              # N.m.s/rad
+
+        Joint names are biosym's flat joint names, i.e. the coordinate names
+        without the "q_" prefix. Values are in SI units and radians, in this
+        model's own angle convention.
+        """
+        if not joints_cfg:
+            return
+        joints = parser.get_joints()
+        by_name = {j["name"]: j for j in joints}
+        for name, params in joints_cfg.items():
+            key = name[2:] if name.startswith("q_") else name
+            if key not in by_name:
+                raise ValueError(
+                    f"additional_parameters.joints: unknown joint '{name}'. "
+                    f"Available: {list(by_name)}")
+            params = params or {}
+            bad = [k for k in params if k not in self._JOINT_OVERRIDE_KEYS]
+            if bad:
+                raise ValueError(
+                    f"additional_parameters.joints.{name}: unknown keys {bad}. "
+                    f"Allowed: {list(self._JOINT_OVERRIDE_KEYS)}")
+            joint = by_name[key]
+            for k, v in params.items():
+                joint[k] = float(v)
+        print(f"additional_parameters.joints: passive parameters set on "
+              f"{len(joints_cfg)} joint(s)")
 
     def _create_dictionaries(self, parser: "BaseParser") -> None:
         """Create dictionaries for model components.
@@ -1511,3 +1564,4 @@ if __name__ == "__main__":
         "gc_model jacobian shape:",
         model.run["gc_model_jacobian"](states, constants)[0].model.shape,
     )
+    
