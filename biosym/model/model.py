@@ -336,8 +336,11 @@ class BiosymModel:
     # Keys a yaml wrapper may set per joint under
     # model.additional_parameters.joints. Anything else is rejected, so a typo
     # fails loudly instead of silently doing nothing.
-    _JOINT_OVERRIDE_KEYS = ("damping", "stiffness", "spring_stiffness",
-                            "spring_ref")
+    _JOINT_OVERRIDE_KEYS = ("damping", "stiffness", "spring_stiffness", "spring_ref",
+                            "exp_moment", "exp_width",
+                            "exp_moment_lower", "exp_moment_upper",
+                            "exp_width_lower", "exp_width_upper",
+                            "exp_angle_lower", "exp_angle_upper",)
 
     def _apply_joint_overrides(self, parser, joints_cfg):
         """Write per-joint passive parameters from a yaml wrapper into the joints.
