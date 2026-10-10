@@ -12,15 +12,15 @@ def main() -> None:
 
     print(f"Solving standing first (yaml: {standing_yaml})")
     standing_problem = Collocation(standing_yaml, force_rebuild=force_rebuild)
-    standing_solution, standing_globals, standing_info = standing_problem.solve(visualize=vis)
-    print(f"Standing solve status: {standing_info.get('status')}")
+    standing_solution = standing_problem.solve(visualize=vis)
+    print(f"Standing solve status: {standing_solution.info.get('status')}")
 
     print(f"\nSolving walking second (yaml: {walking_yaml})")
     walking_problem = Collocation(walking_yaml, force_rebuild=force_rebuild)
-    walking_solution, walking_globals, walking_info = walking_problem.solve(visualize=vis)
-    print(f"Walking solve status: {walking_info.get('status')}")
+    walking_solution = walking_problem.solve(visualize=vis)
+    print(f"Walking solve status: {walking_solution.info.get('status')}")
 
-    _ = (standing_solution, standing_globals, walking_solution, walking_globals)
+    _ = (standing_solution, walking_solution)
 
 
 if __name__ == "__main__":
