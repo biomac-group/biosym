@@ -1,7 +1,5 @@
 import os
-
 from biosym.ocp.collocation import Collocation
-
 
 def main() -> None:
     vis = os.getenv("VIS", "0").lower() in ("1", "true", "yes")
