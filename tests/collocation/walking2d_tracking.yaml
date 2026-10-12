@@ -18,6 +18,10 @@ collocation:
     acceptable_dual_inf_tol: 1e-2
     constr_viol_tol: 1e-3
     max_iter: 5000
+    enable_logging: true
+    iteration_log_interval: 5
+    launch_dashboard: true
+    dashboard_port: 8050
 
   tracking_data:
     trc_file: example_data/marker_data.trc
@@ -35,7 +39,7 @@ collocation:
 
   objectives:
     - name: effort_term
-      weight: 1e-4
+      weight: 1e-6
       args:
         exponent: 3
     - name: jerk_term
