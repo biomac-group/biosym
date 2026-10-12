@@ -3,7 +3,7 @@ collocation:
   description: Track marker, joint-angle, and GRF data for a 2D half gait cycle
 
   settings:
-    model: tests/models/gait2d/gait2d.yaml
+    model: tests/models/gait2d_torque/gait2d_torque.yaml
     nnodes: 101
     discretization:
       type: euler
@@ -35,7 +35,7 @@ collocation:
 
   objectives:
     - name: effort_term
-      weight: 1e3
+      weight: 1e-4
       args:
         exponent: 3
     - name: jerk_term
@@ -48,8 +48,8 @@ collocation:
     - name: track_markers
       weight: 1e2
       args:
-        # markers: [CLAV, RGTRO, RKNE, RANK, RMT5, RHEEU, LGTRO, LKNE, LANK, LMT5, LHEEU]
-        markers: [CLAV, RKNE, RANK, LKNE, LANK]
+        markers: [CLAV, RGTRO, RKNE, RANK, RMT5, RHEEU, LGTRO, LKNE, LANK, LMT5, LHEEU]
+        # markers: [CLAV, RKNE, RANK, LKNE, LANK]
         2d: true
     - name: track_grf
       weight: 1e-1
@@ -61,10 +61,6 @@ collocation:
   constraints:
     - name: dynamics
       weight: 1
-    - name: ground_contact
-      weight: "1/BW"
-    - name: actuators
-      weight: "1/BW"
     - name: periodicity
       weight: 1
       args:
@@ -78,5 +74,5 @@ collocation:
   bounds:
     from_model: true
     start_at_origin: false
-    dur: 0.54
+    dur: [0.4, 1.0]
     speed: 1.3
