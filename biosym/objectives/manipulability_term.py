@@ -60,6 +60,16 @@ class Objective(BaseObjective):
     eps : float, optional
         Floor on w, as a fraction of L_ref^2, keeping the reciprocal finite at
         an exact singularity. Default 1e-3.
+    normalize : bool, optional
+        Opt-in, default False. The default cost per limb is (eps / w)^n, which
+        is 1 at an exact singularity but ~1e-3..1e-2 for a well-flexed limb, so
+        the term is tiny wherever a solution actually lives. With normalize the
+        per-limb cost is (w_ref / w)^n, w_ref = L_ref^(n_axes): a limb whose
+        manipulability equals the reference area costs 1, a well-flexed limb
+        costs O(1..10), a near-singular one costs up to 1/eps_frac. Same
+        minimiser as the default (a constant factor eps_frac^-n), but O(1), so
+        it needs no obj_scaling_factor and its weight is comparable with other
+        normalized terms.
     """
 
     def __init__(self, model, settings, **kwargs):
@@ -124,6 +134,7 @@ class Objective(BaseObjective):
         self.L_ref = L_ref
         self.w_ref = L_ref ** len(self.axes)
         self.eps = float(kwargs.get("eps", 1e-3)) * self.w_ref
+        self.normalize = bool(kwargs.get("normalize", False))
         self._pos_fn = contact_model.pos_fn
 
     # ------------------------------------------------------------------
@@ -179,6 +190,10 @@ class Objective(BaseObjective):
             "eps": self.eps,
             "L_ref": self.L_ref,
             "n_limbs": len(self.contacts),
+            # Numerator of the per-limb ratio: eps (default, cost in 0..1 with
+            # 1 at a singularity) or w_ref (normalize, cost O(1) for a
+            # well-flexed limb).
+            "numerator": self.w_ref if self.normalize else self.eps,
         }
 
     def get_objfun(self):
@@ -251,9 +266,10 @@ def objfun(states_list, globals_dict, model, pos_fn, settings, info):
             # unlike an SVD at coincident singular values.
             w = jnp.sqrt(jnp.abs(jnp.linalg.det(gram)) + info["eps"] ** 2)
             # eps floors w, so w_ref/w tops out at 1/eps_frac (1000 by
-            # default). Dividing by that ceiling puts the term on 0..1, with
-            # 1 at an exact singularity, independent of the eps choice.
-            total = total + jnp.power(info["eps"] / w, info["exponent"])
+            # default). With the default numerator eps the term is on 0..1,
+            # with 1 at an exact singularity, independent of the eps choice.
+            # With normalize the numerator is w_ref: O(1) for a flexed limb.
+            total = total + jnp.power(info["numerator"] / w, info["exponent"])
         return total / info["n_limbs"]
 
     q = jnp.asarray(s.q)
