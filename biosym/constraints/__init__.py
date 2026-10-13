@@ -7,4 +7,6 @@ __all__ = [
     "contact_share",
     "com_height",
     "bilateral_symmetry",
+    "hip_height",
+    "horizontal_spacing",
 ]
