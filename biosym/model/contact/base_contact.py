@@ -31,6 +31,14 @@ class BaseContact(ABC):
         All pairs share this instance's force parameters -- pairs needing
         different parameters belong in separate BaseContact instances, which
         is the contact_parser's call.
+    application_point : {"contact", "center"}, optional
+        Where each pair's force is applied, i.e. which point its moment arm
+        is measured to. "contact" (default) uses the contact point reported
+        by the geometry's penetration rule (pen["contact_point"]), so a
+        tangential (friction) force on a sphere produces its moment about the
+        sphere center. "center" uses the feature's reference point
+        (feature.pos_expr). For a ContactPoint the two differ only by depth/2 
+        along the normal.
 
     Attributes
     ----------
@@ -58,10 +66,20 @@ class BaseContact(ABC):
     biosym.model.contact.contact_models.contact_huntcrossley.HuntCrossley
     """
 
-    def __init__(self, pairs, **kwargs):
+    _APPLICATION_POINTS = ("contact", "center")
+
+    def __init__(self, pairs, application_point="contact", **kwargs):
         if not pairs:
             raise ValueError(f"{type(self).__name__} requires at least one contact pair.")
         self.pairs = [tuple(p) for p in pairs]
+
+        application_point = str(application_point).strip().lower()
+        if application_point not in self._APPLICATION_POINTS:
+            raise ValueError(
+                f"{type(self).__name__}: application_point must be one of "
+                f"{self._APPLICATION_POINTS}, got '{application_point}'."
+            )
+        self.application_point = application_point
 
         seen = set()
         self.geometries = []
@@ -102,6 +120,20 @@ class BaseContact(ABC):
         """Slot index of `body_name` within self.bodies, for building the
         body_indices arrays _aggregate_to_bodies consumes."""
         return self.bodies.index(body_name)
+
+    def _application_point(self, feature, pen):
+        """
+        Symbolic (3, 1) ground-frame point where this pair's force acts, for
+        the moment arm. Shared by the force on `feature` and its reaction on
+        `other`, so the pair exerts no net moment of its own.
+
+        "contact": pen["contact_point"] if the penetration rule reported one,
+        else the feature's reference point. "center": always the feature's
+        reference point.
+        """
+        if self.application_point == "contact":
+            return pen.get("contact_point", feature.pos_expr)
+        return feature.pos_expr
 
     def _build_geometries(self, model):
         """
@@ -185,8 +217,9 @@ class BaseContact(ABC):
                  turn pen["depth"], pen["normal_velocity"],
                  pen["tangential_velocity"], pen["normal"] into a 3-vector
                  force on `feature` (and its reaction on `other`, where that
-                 body moves)
-          3. stack the per-pair force expressions and lambdify once (over
+                 body moves), applied at self._application_point(feature, pen)
+          3. stack the per-pair force and application-point expressions and
+             lambdify once (over
              model._symbols, plus the gc_model constant symbols if any are exposed),
              for fast evaluation in forward(). Geometry kinematics are
              functions of the main model vector; force parameters, if exposed,
@@ -213,7 +246,7 @@ class BaseContact(ABC):
         parameters via the contact sub-vector (constants.gc_model).
 
         Expected algorithm: evaluate the lambdified per-pair forces; form
-        moment arms (geometry position minus its body origin, from
+        moment arms (application point minus its body origin, from
         model.run["FK"]) and cross with the force; sum to bodies via
         self._aggregate_to_bodies, dropping ground contributions.
 

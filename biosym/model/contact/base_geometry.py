@@ -12,7 +12,7 @@ solely responsible for:
 - evaluating that position/velocity numerically given states/constants
 - (optionally) reporting the geometric penetration/overlap against another
   geometry, when such a pairing is physically meaningful (e.g. a sphere
-  against a half-space)
+  against a half-space), including the point where the contact force acts
 
 A geometry knows nothing about force laws. Stiffness, damping, and
 friction coefficients, and the resulting force calculation, live in
@@ -43,7 +43,10 @@ def register_penetration(type_a, type_b):
     Decorator registering a penetration rule for an ordered pair of geometry
     types, identified by class name. The decorated function takes (a, b) -- two
     BaseGeometry instances whose build_kinematics has already been called -- and
-    returns the standard penetration dict.
+    returns the standard penetration dict, with keys "depth", "normal_velocity",
+    "tangential_velocity", "normal" and (optionally) "contact_point". The
+    _penetration_decompose helper fills "contact_point" with the feature's
+    reference point when a rule doesn't supply one.
 
     Lives in the geometry subclass modules, not here, e.g. in contact_sphere.py:
 
@@ -292,25 +295,38 @@ class BaseGeometry(ABC):
         """
         return []
 
-    def _penetration_decompose(self, other, normal, depth):
+    def _penetration_decompose(self, other, normal, depth, contact_point=None):
         """
         Shared tail of every penetration rule. Given the contact `normal` (unit
         vector pointing the way `self` gets pushed) and the scalar `depth`
         (positive when penetrating), split the relative velocity into its normal
         and tangential parts and assemble the standard dict. Everything that
-        differs between contact pairs is in computing `normal` and `depth`; this
-        part is universal.
+        differs between contact pairs is in computing `normal`, `depth` and
+        `contact_point`; this part is universal.
+
+        `contact_point` is the symbolic (3, 1) ground-frame point where the
+        contact force acts. Rules that know the shape pass it in; if a rule
+        leaves it as None, it falls back to self's reference point
+        (self.pos_expr).
+
+        Note: the tangential velocity is still that of self's reference point,
+        not of the contact point. For a sphere rolling on a plane the two
+        differ by omega x r; this is unchanged by the contact-point option.
         """
         relative_vel = self.vel_expr - other.vel_expr
         normal_speed = relative_vel.dot(normal)        # rate of separation along normal
         normal_velocity = -normal_speed                # positive => penetration increasing
         tangential_velocity = relative_vel - normal_speed * normal
 
+        if contact_point is None:
+            contact_point = self.pos_expr
+
         return {
             "depth": depth,
             "normal_velocity": normal_velocity,
             "tangential_velocity": tangential_velocity,
             "normal": normal,
+            "contact_point": contact_point,
         }
 
     def _penetration_against_plane(self, other, radius=0.0):
@@ -318,6 +334,12 @@ class BaseGeometry(ABC):
         Penetration of self's reference point -- inflated by `radius` (0 for a
         point, r for a sphere) -- against a plane-like geometry `other` that
         exposes a symbolic normal_expr (a ContactHalfSpace, in practice).
+
+        Contact point: midway between self's lowest surface point and the
+        plane, along the normal, i.e. center - (radius - depth/2) * normal.
+        When penetrating, that is the middle of the overlap (depth/2 below
+        the undeformed plane); when clear, it is the middle of the gap. For a
+        point (radius 0) it is the point shifted by depth/2 toward the plane.
         """
         if getattr(other, "normal_expr", None) is None:
             raise NotImplementedError(
@@ -329,7 +351,8 @@ class BaseGeometry(ABC):
         normal = other.normal_expr
         gap = relative_pos.dot(normal)     # signed distance plane -> self's center, along normal
         depth = radius - gap               # positive once self's surface crosses the plane
-        return self._penetration_decompose(other, normal, depth)
+        contact_point = self.pos_expr - (radius - depth / 2) * normal
+        return self._penetration_decompose(other, normal, depth, contact_point)
     
     def _penetration_against_sphere(self, other, radius_self, radius_other):
         """
@@ -340,12 +363,17 @@ class BaseGeometry(ABC):
         the line joining the two centers, pointing from `other` toward `self`
         (i.e. the direction `self` is pushed), and it's configuration-dependent
         because both centers move.
+
+        Contact point: on the line of centers, midway between the two surfaces,
+        i.e. self's center - (radius_self - depth/2) * normal. Both bodies get
+        their (equal and opposite) force at this same point.
         """
         relative_pos = self.pos_expr - other.pos_expr
         center_distance = sqrt(relative_pos.dot(relative_pos))
         normal = relative_pos / center_distance                 # unit, points other -> self
         depth = (radius_self + radius_other) - center_distance   # positive when overlapping
-        return self._penetration_decompose(other, normal, depth)
+        contact_point = self.pos_expr - (radius_self - depth / 2) * normal
+        return self._penetration_decompose(other, normal, depth, contact_point)
     
     def penetration(self, other):
         """

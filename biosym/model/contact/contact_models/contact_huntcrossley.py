@@ -50,6 +50,13 @@ class HuntCrossley(BaseContact):
     github.com/KULeuvenNeuromechanics/PredSim), the contact formulation
     Afschrift et al. 2025 builds on.
 
+    Application point: by default (application_point="contact", see
+    BaseContact) the force acts at the contact point reported by the
+    penetration rule -- for a sphere on a plane, midway into the overlap
+    below the sphere center -- so friction produces a moment r x F_t about
+    the center, as in OpenSim's HuntCrossleyForce. application_point="center"
+    restores the old behaviour (force at the sphere center).
+
     Parameters are hardcoded into the symbolic expression, so this law adds no
     states and no constants to the optimization.
     """
@@ -142,31 +149,37 @@ class HuntCrossley(BaseContact):
         self._build_geometries(model)
 
         body_keys = list(model.rigid_bodies.keys())
-        force_exprs, pos_exprs = [], []
+        force_exprs, pos_exprs, app_exprs = [], [], []
         contrib_body_slot, contrib_fk_idx = [], []
 
-        def _add_contribution(force_expr, geometry):
+        def _add_contribution(force_expr, geometry, app_point):
             force_exprs.append(force_expr)
-            pos_exprs.append(geometry.pos_expr)
+            pos_exprs.append(geometry.pos_expr)      # geometry reference point (plotting)
+            app_exprs.append(app_point)              # where the force acts (moments)
             contrib_body_slot.append(self._body_index(geometry.parent_body))
             contrib_fk_idx.append(body_keys.index(geometry.parent_body))
 
         for feature, other in self.pairs:
             pen = feature.penetration(other)
             force_on_feature = self._pair_force(pen)
+            # Force and reaction share one application point (see
+            # BaseContact._application_point).
+            app_point = self._application_point(feature, pen)
 
-            _add_contribution(force_on_feature, feature)
+            _add_contribution(force_on_feature, feature, app_point)
             # Newton's third law on a real-body `other` (a ground half-space
             # has no force slot, so its reaction is dropped).
             if other.parent_body != "ground_frame":
-                _add_contribution(-force_on_feature, other)
+                _add_contribution(-force_on_feature, other, app_point)
 
         # One fused lambdify each (CSE across all contributions). Each row is
         # one contribution's (x, y, z).
         force_matrix = Matrix.vstack(*[f.T for f in force_exprs])
         pos_matrix = Matrix.vstack(*[p.T for p in pos_exprs])
+        app_matrix = Matrix.vstack(*[a.T for a in app_exprs])
         self.force_fn = lambdify(model._symbols, force_matrix, modules="jax", cse=True, docstring_limit=2)
         self.pos_fn = lambdify(model._symbols, pos_matrix, modules="jax", cse=True, docstring_limit=2)
+        self.app_fn = lambdify(model._symbols, app_matrix, modules="jax", cse=True, docstring_limit=2)
 
         self._contrib_body_slot = np.array(contrib_body_slot)
         self._contrib_fk_idx = np.array(contrib_fk_idx)
@@ -178,10 +191,10 @@ class HuntCrossley(BaseContact):
         s_flat = states.filter('model').flatten()
         c_flat = constants.filter('model').flatten()
         forces = self.force_fn(*s_flat, *c_flat)     # (n_contrib, 3)
-        positions = self.pos_fn(*s_flat, *c_flat)    # (n_contrib, 3)
+        app_points = self.app_fn(*s_flat, *c_flat)   # (n_contrib, 3) where each force acts
 
         body_positions = model.run["FK"](states, constants)[self._contrib_fk_idx]
-        moment_arms = positions - body_positions
+        moment_arms = app_points - body_positions
         moments = jnp.cross(moment_arms, forces)
 
         body_forces = self._aggregate_to_bodies(forces, self._contrib_body_slot)
