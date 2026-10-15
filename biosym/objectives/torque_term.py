@@ -71,7 +71,7 @@ def objfun(states_list, globals_dict, settings, info):
 
     # tau holds the internal joint torques directly (one per actuated joint).
     # Take all nodes' tau.
-    tau = s.tau[: settings["nnodes"] / info["tau_scale"]]   # shape (nnodes, tau.n)
+    tau = s.tau[: settings["nnodes"]] / info["tau_scale"]   # shape (nnodes, tau.n)
 
     # The nnodes normalisation must happen after the sum and power, not before:
     # dividing tau by nnodes first would raise nnodes to the exponent's power
