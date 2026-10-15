@@ -40,7 +40,7 @@ from biosym.ocp import utils
 from biosym.ocp.utils import process_collocation_settings, CyIpoptProblem
 from biosym.ocp.logging import IterationLogger
 from biosym.utils import states
-from biosym.visualization import stickfigure
+from biosym.results import stickfigure
 
 
 class Collocation:
@@ -57,6 +57,9 @@ class Collocation:
     settings : dict
         Processed collocation settings and parameters
     """
+
+    # The running dashboard server, shared by every solve in this process.
+    _dashboard = None
 
     def __init__(self, *args, **kwargs):
         """Initialize the Collocation class.
@@ -102,13 +105,17 @@ class Collocation:
             log_interval = self.settings.get("settings", {}).get("iteration_log_interval", 100)
             launch_dashboard = self.settings.get("settings", {}).get("launch_dashboard", True)
             dashboard_port = self.settings.get("settings", {}).get("dashboard_port", 8050)
+            open_browser = self.settings.get("settings", {}).get("open_dashboard", True)
             self.enable_logging(
                 log_interval=log_interval,
                 launch_dashboard=launch_dashboard,
-                dashboard_port=dashboard_port
+                dashboard_port=dashboard_port,
+                open_browser=open_browser,
             )
         
         self._solved = False
+        self.solution = None
+        self.results = None
 
     def _process_yaml(self, yaml_data, **kwargs):
         """Process a YAML file to extract model and settings.
@@ -268,7 +275,8 @@ class Collocation:
         self.iteration_logger = None
         self.wall_time_setup = time.perf_counter() - _setup_start
     
-    def enable_logging(self, log_interval: int = 100, launch_dashboard: bool = True, dashboard_port: int = 8050):
+    def enable_logging(self, log_interval: int = 100, launch_dashboard: bool = True, dashboard_port: int = 8050,
+                       open_browser: bool = True):
         """
         Enable logging of objective function values during optimization.
         
@@ -284,6 +292,11 @@ class Collocation:
             Whether to automatically launch the Dash visualization app, by default True
         dashboard_port : int, optional
             Port for the Dash server, by default 8050
+        open_browser : bool, optional
+            Open the dashboard in the default web browser, by default True.
+            The dashboard is a local web page, not a window: without this,
+            open http://localhost:<port> yourself. It stops when the Python
+            process ends.
             
         Examples
         --------
@@ -308,43 +321,61 @@ class Collocation:
         # Launch dashboard if requested
         if launch_dashboard:
             import socket
-            import subprocess
             import threading
             import time
-            from biosym.ocp.logging.dash_logger import create_dashboard_app
+            from biosym.ocp.logging import dash_logger
 
-            # Helper to check if port is in use
+            # One dashboard server per Python process. A later solve (e.g.
+            # walking after standing) points the running server at its own
+            # logger instead of starting a second server next to the first.
+            running = Collocation._dashboard
+            if running is not None and running["thread"].is_alive():
+                dash_logger.set_logger(self.iteration_logger)
+                print(f"\n Dashboard at http://127.0.0.1:{running['port']} now shows this run "
+                      "(the open browser tab updates by itself).")
+                return
+
             def is_port_in_use(port: int) -> bool:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    return s.connect_ex(('localhost', port)) == 0
+                    return s.connect_ex(('127.0.0.1', port)) == 0
 
-            # Check port before launching, and kill if occupied
+            # A port still held by another process (e.g. an earlier run that
+            # did not exit): use the next free one rather than killing it.
             if is_port_in_use(dashboard_port):
-                print(f"\n Warning: Dashboard port {dashboard_port} is already in use.")
-                print(f"   Attempting to kill the existing process to free the port...")
-                # This command is for Linux/macOS. It finds the PID using the port and kills it.
-                kill_command = f"kill -9 $(lsof -t -i:{dashboard_port})"
-                subprocess.run(
-                    kill_command, shell=True, check=True, capture_output=True
-                )
-                print(f"   Successfully killed process on port {dashboard_port}.")
-                # Give the OS a moment to release the port before the new server binds to it
-                time.sleep(0.5)
-            
-            # Create the Dash app
-            self._dash_app = create_dashboard_app(self.iteration_logger, port=dashboard_port)
-            
+                requested = dashboard_port
+                for candidate in range(requested + 1, requested + 51):
+                    if not is_port_in_use(candidate):
+                        dashboard_port = candidate
+                        break
+                else:
+                    raise RuntimeError(f"Dashboard ports {requested}-{requested + 50} are all in use; "
+                                       "set settings.dashboard_port or launch_dashboard: false.")
+                print(f"\n Dashboard port {requested} is in use; using {dashboard_port} instead.")
+
+            self._dash_app = dash_logger.create_dashboard_app(self.iteration_logger, port=dashboard_port)
+
             # Run it in a separate thread so it doesn't block optimization
             def run_dash():
-                print(f"\n Starting real-time visualization dashboard at http://localhost:{dashboard_port}")
-                print("   Open this URL in your browser to see objective convergence")
                 self._dash_app.run(debug=False, port=dashboard_port, use_reloader=False)
-            
+
             self._dash_thread = threading.Thread(target=run_dash, daemon=True)
             self._dash_thread.start()
-            
-            # Give the server a moment to start
-            time.sleep(1)
+            Collocation._dashboard = {"thread": self._dash_thread, "port": dashboard_port}
+
+            # Wait until the server answers (up to 15 s) before opening the
+            # browser, so the first page load does not fail.
+            for _ in range(150):
+                if is_port_in_use(dashboard_port):
+                    break
+                time.sleep(0.1)
+            url = f"http://127.0.0.1:{dashboard_port}"
+            print(f"\n Real-time dashboard at {url} (stops when this Python process ends)")
+            if open_browser:
+                import webbrowser
+                try:
+                    webbrowser.open(url)
+                except Exception as exc:  # no browser available (e.g. a remote shell)
+                    print(f"   Could not open a browser ({exc}); open the URL above manually.")
 
     def _evaluate_objective_values(self, states_, globals_):
         """Evaluate each objective term individually at the given solution.
@@ -413,23 +444,26 @@ class Collocation:
 
         Returns
         -------
-        tuple
-            Tuple containing:
-            - x: Optimized states dictionary with solution trajectory
-            - info: IPOPT solver information and statistics
+        Solution
+            namedtuple (states, globals, info, objective_values,
+            constraint_values); also stored as self.solution. When
+            settings.output.results is set, the dict returned by save_results
+            (metrics, files, warnings) is stored as self.results.
 
         Notes
         -----
         - Prevents re-solving unless explicitly confirmed by user
         - Automatically saves results if output file is specified in settings
+        - If settings.output.results is given, also writes the report and the
+          other requested result files (see biosym.results.save_results)
         - Solution is converted back to structured state format for analysis
         - Can generate stick figure animations of the optimized motion
         """
         if self._solved:
             if input(
                 "Collocation problem has already been solved. Press y to repeat, x to leave"
-            ) in ["y", "Y"]:
-                return None
+            ) not in ["y", "Y"]:
+                return self.solution
         _solve_start = time.perf_counter()
         x, info = self.nlp.solve(self.x0)
         info["wall_time_solve"] = time.perf_counter() - _solve_start
@@ -457,5 +491,45 @@ class Collocation:
         Solution = namedtuple(
             "Solution", ["states", "globals", "info", "objective_values", "constraint_values"]
         )
-        return Solution(states_, globals_, info, objective_values, constraint_values)
+        self.solution = Solution(states_, globals_, info, objective_values, constraint_values)
+        self._solved = True
+
+        results_cfg = self.settings["settings"].get("output", {}).get("results")
+        if results_cfg:
+            # settings.output.results: true, or a dict of save_results options
+            try:
+                self.results = self.save_results(
+                    **(results_cfg if isinstance(results_cfg, dict) else {}))
+            except Exception as exc:  # a reporting failure must not lose the solve
+                print(f"Result reporting failed ({type(exc).__name__}: {exc}); "
+                      "the solution is returned and can be saved with ocp.save_results().")
+        return self.solution
+
+    def save_results(self, path=None, solution=None, **kwargs):
+        """
+        Write the report and result files for a solution.
+
+        Thin wrapper around biosym.results.save_results; see there for all
+        options (outputs, metrics, plots, osim, full_cycle, ...).
+
+        Parameters
+        ----------
+        path : str, optional
+            Output stem. Default: settings.output.results.path, else the stem
+            of settings.output.file, else "./results".
+        solution : Solution, optional
+            Default: the last solution returned by solve().
+
+        Returns
+        -------
+        dict
+            "metrics", "files", "warnings", "summary", "data".
+        """
+        from biosym.results import save_results
+
+        solution = solution if solution is not None else self.solution
+        if solution is None:
+            raise RuntimeError("No solution yet: call solve() first or pass solution=.")
+        self.results = save_results(self, solution, path, **kwargs)
+        return self.results
 
