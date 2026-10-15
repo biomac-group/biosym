@@ -1,3 +1,11 @@
+"""
+Stick-figure plots and animations of biosym models (formerly the separate
+visualization folder; import it as `from biosym.results import stickfigure`).
+
+plot_stick_figure(model, (states, globals)) draws a pose (one node) or
+animates a trajectory; biosym.results.save_animation writes it to .png /
+.html / .gif / .mp4. Pass show=False when only saving.
+"""
 import matplotlib
 import matplotlib.pyplot as plt
 import warnings
@@ -540,7 +548,7 @@ def _create_update_func(anim_joints,
                 else:
                     exp_artists[i].set_data([[anim_exp[f][i, 0]]], [[anim_exp[f][i, 1]]])
                     exp_artists[i].set_3d_properties([anim_exp[f][i, 2]])
-        ax.set_title(f"T = {f * dt:.2f} s")
+        ax.set_title(f"t = {f * dt:.3f} s")
         if hascontact and contact_plot_objects is not None:
             if (
                 isinstance(contact_plot_objects, tuple)
@@ -642,6 +650,8 @@ def plot_stick_figure(
     expected_markersize: float = 4.0,
     notebook: bool | None = None,
     playback_speed: float = 1.0,
+    show: bool | None = None,
+    title: str | None = None,
     **kwargs,
 ):
     """Plot (or animate) a stick-figure of the model with optional markers & markers.
@@ -678,6 +688,12 @@ def plot_stick_figure(
     playback_speed : float, default 1.0
         Real-time playback is scaled by ``1 / playback_speed``; e.g. 0.25
         plays 4x slower (slow motion), 2.0 plays 2x faster.
+    show : bool or None
+        Open the window (plt.show()). None (default): only with an
+        interactive backend. Pass False when saving to a file.
+    title : str or None
+        Axes title. Default: none for a pose, the running time for an
+        animation.
 
     Notes
     -----
@@ -819,18 +835,29 @@ def plot_stick_figure(
     else:
         muscle_plot_objects = None
 
-    # Set axis labels
-    ax.set_xlabel("X-axis [m]")
-    ax.set_ylabel("Y-axis [m]")
-    if case_ == "3D":
-        ax.set_zlabel("Z-axis [m]")
-        ax.set_title("Stick Figure (3D)")
+    if show is None:
+        show = matplotlib.get_backend().lower() not in ("agg", "template", "pdf", "svg", "ps")
+
+    # Axis labels: the displayed model axes, in metres
+    ax_names = "xyz"
+    if case_ == "2D":
+        ax.set_xlabel(f"{ax_names[non_zero_axes[0]]} (m)")
+        ax.set_ylabel(f"{ax_names[non_zero_axes[1]]} (m)")
+    else:
+        ax.set_xlabel("x (m)")
+        ax.set_ylabel("y (m)")
+        ax.set_zlabel("z (m)")
         ax.view_init(elev=20, azim=30)
+    for side in ("top", "right"):
+        if case_ == "2D":
+            ax.spines[side].set_visible(False)
 
     if n_frames == 1:  # standing
-        ax.set_title("Stick Figure")
+        if title:
+            ax.set_title(title)
         plt.tight_layout()
-        plt.show()
+        if show:
+            plt.show()
 
     if n_frames > 1:
         update = _create_update_func(
@@ -867,12 +894,14 @@ def plot_stick_figure(
             blit=False,
         )
 
+        if title:
+            fig.suptitle(title)
         if notebook:
             # Render inline in Jupyter: convert to HTML5 video and display.
             plt.close(fig)  # prevent a duplicate blank interactive window
             from IPython.display import HTML, display
             display(HTML(ani.to_jshtml()))
             return ani
-        else:
+        if show:
             plt.show()
-            return ani
+        return ani
