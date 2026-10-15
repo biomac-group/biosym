@@ -9,4 +9,5 @@ __all__ = [
     "bilateral_symmetry",
     "hip_height",
     "horizontal_spacing",
+    "no_slip",
 ]
