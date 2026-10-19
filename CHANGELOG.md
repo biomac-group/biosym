@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+* Added ``scripts/benchmark_omp_gait2d.py`` to compare standing and walking gait2d IPOPT solve times, iteration counts, and time per iteration with the default OpenMP setting and ``OMP_NUM_THREADS=1``.
+
+### Fixed
+
+* Integrated develop dynamics and solver updates with shared tracking data. GRF tracking now derives contact forces from optimization states while preserving selected channel order.
+* Materialized derived state fields for marker position calculations and removed the marker objective's circular dependency on collocation utilities.
+* Restored develop's pelvis bounds in the shared gait2d model while retaining experimental tracking markers.
+* Preserved variance weighting and prefixed coordinate exclusions for angle tracking, and slope-aware contact visualization with body links.
+
 ## [0.1.7]
 
 * Unified the `dynamics` constraint: removed the separate `actuators` and `ground_contact` constraint modules (and `dynamics_unified.py`), folding their logic into a single expanded `dynamics.py` constraint. Example YAMLs and the `gait2d.py` example script were updated to drop the now-redundant constraint entries.

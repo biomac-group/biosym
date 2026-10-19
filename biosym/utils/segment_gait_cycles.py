@@ -1,96 +1,216 @@
+import os
+import re
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import yaml
-import re
-import warnings
 
 from biosym.utils import read_mot, read_trc
 
-# Default location of example data relative to the repo root
-# This file lives at biosym/biosym/utils/segment_gait_cycles.py
-# parents[2] should be the repo root containing the example_data folder
-DATA_DIR = (Path(__file__).resolve().parents[2] / "example_data").resolve()
+# Default base for relative tracking-objective files is the repository root.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def read_tracking_objective_files(
     data_dir: str | Path | None = None,
-    ik_file: str | Path = "ik_data.mot",
-    grf_file: str | Path = "grf_data.mot",
-    trc_file: str | Path = "marker_data.trc",
+    ik_file: str | Path | pd.DataFrame | None = None,
+    grf_file: str | Path | pd.DataFrame | None = None,
+    trc_file: str | Path | pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame | None, pd.DataFrame | None, pd.DataFrame | None]:
     """
-    Load IK (.mot), GRF (.mot) and TRC (.trc) directly from example_data.
-    Paths can be absolute or relative to data_dir (default: DATA_DIR).
+    Load IK (.mot), GRF (.mot) and TRC (.trc).
+    Paths can be absolute (including '~') or relative to data_dir.
+    If data_dir is not provided, relative paths are resolved from PROJECT_ROOT.
     Missing files yield None with a warning.
+    
+    Can accept either file paths (str/Path) or already-loaded DataFrames.
+    If a DataFrame is passed, it is returned as-is without reading from disk.
     """
-    base = Path(data_dir).resolve() if data_dir is not None else DATA_DIR
+    base = Path(data_dir).resolve() if data_dir is not None else PROJECT_ROOT
 
-    ik_path = base / ik_file
-    grf_path = base / grf_file
-    trc_path = base / trc_file
+    def resolve_path(file_path):
+        if file_path is None:
+            return None
+        
+        # Expand user home directory (~)
+        expanded_path = os.path.expanduser(str(file_path))
+        path_obj = Path(expanded_path)
+        
+        # If absolute (including expanded '~'), use it directly.
+        if path_obj.is_absolute():
+            return path_obj
+            
+        # Otherwise, resolve relative to base.
+        return (base / path_obj).resolve()
 
-    ik_df = read_mot(str(ik_path)) if ik_path.exists() else None
-    grf_df = read_mot(str(grf_path)) if grf_path.exists() else None
-    trc_df = read_trc(str(trc_path)) if trc_path.exists() else None
+    # Handle ik_file - can be path or DataFrame
+    if ik_file is not None:
+        if isinstance(ik_file, pd.DataFrame):
+            ik_df = ik_file
+        else:
+            ik_path = resolve_path(ik_file)
+            ik_df = read_mot(str(ik_path))
+    else:
+        ik_df = None
 
-    if ik_df is None:
-        warnings.warn(f"IK file not found: {ik_path}", RuntimeWarning)
-    if grf_df is None:
-        warnings.warn(f"GRF file not found: {grf_path}", RuntimeWarning)
-    if trc_df is None:
-        warnings.warn(f"TRC file not found: {trc_path}", RuntimeWarning)
+    # Handle grf_file - can be path or DataFrame
+    if grf_file is not None:
+        if isinstance(grf_file, pd.DataFrame):
+            grf_df = grf_file
+        else:
+            grf_path = resolve_path(grf_file)
+            grf_df = read_mot(str(grf_path), convert_degrees=False)
+    else:
+        grf_df = None
+
+    # Handle trc_file - can be path or DataFrame
+    if trc_file is not None:
+        if isinstance(trc_file, pd.DataFrame):
+            trc_df = trc_file
+        else:
+            trc_path = resolve_path(trc_file)
+            trc_df = read_trc(str(trc_path))
+    else:
+        trc_df = None
 
     return ik_df, grf_df, trc_df
 
-
-# %% Segement gait cycles based on heel strike
-def find_heel_strikes(vgrf, force_increase=300, time_points=10):
+def find_heel_strikes(vgrf, force_threshold=50, min_separation_frames=50):
     """
-    Detect heel strikes as upward crossings of local minimum
-    Also checks if the force increases by at least force_increase within specified time points)
-    right_vgrf: array of vertical GRF
-    """
-    hs_idx = []
-    for i in range(1, len(vgrf) - time_points):
-        # check if local minimum
-        if vgrf[i - 1] > vgrf[i] < vgrf[i + 1]:
-            # check if signal rises enough afterwards
-            if (vgrf[i + time_points] - vgrf[i]) >= force_increase:
-                hs_idx.append(i)
-    return np.array(hs_idx)
+    Detects heel strikes when the vertical GRF signal crosses a threshold from below.
 
+    Parameters
+    ----------
+    vgrf : np.ndarray
+        Array of vertical ground reaction force values.
+    force_threshold : float, default 50
+        The force value (in N) that indicates ground contact. A heel strike is
+        detected when the signal crosses this value from below.
+    min_separation_frames : int, default 50
+        The minimum number of frames that must pass between detected heel strikes.
+        This prevents false detections from noise or small dips during the
+        stance phase. At 100 Hz, 50 frames is 0.5 seconds.
+
+    Returns
+    -------
+    np.ndarray
+        Array of sample indices where heel strikes were detected.
+    """
+    # Find all points where the force crosses the threshold from below
+    above_threshold = vgrf > force_threshold
+    # A crossing is where the signal was False at i-1 and True at i
+    # np.diff results in 1 for such a crossing. We add 1 to get the index of the True value.
+    crossings = np.where(np.diff(above_threshold.astype(int)) == 1)[0] + 1
+
+    if len(crossings) == 0:
+        return np.array([])
+
+    # Filter out crossings that are too close together (debouncing)
+    validated_hs = [crossings[0]]
+    for i in range(1, len(crossings)):
+        if (crossings[i] - validated_hs[-1]) >= min_separation_frames:
+            validated_hs.append(crossings[i])
+
+    return np.array(validated_hs)
 
 def detect_heel_strikes_from_grf(
     grf_df: pd.DataFrame,
     channel: str = "ground_force_vy",
-    force_increase: float = 500.0,
-    time_points: int = 20,
-):
+    force_threshold: float = 50.0,
+    min_separation_frames: int = 50,
+    ):
     """Return heel strike indices detected on grf_df[channel]."""
     if channel not in grf_df.columns:
         raise KeyError(f"GRF channel '{channel}' not found in GRF dataframe.")
     vgrf = grf_df[channel].values
     return find_heel_strikes(
-        vgrf, force_increase=force_increase, time_points=time_points
+        vgrf,
+        force_threshold=force_threshold,
+        min_separation_frames=min_separation_frames
     )
 
 
-# %% Interpolate and average gait cycles.
-# save averaged joint angles to from dataframes to csv
+def build_half_gait_segments(right_hs, left_hs):
+    """
+    Build right-heel-strike to next left-heel-strike segments.
+
+    Parameters
+    ----------
+    right_hs : array-like of int
+        Right heel-strike sample indices, such as a list, tuple, or NumPy array.
+    left_hs : array-like of int
+        Left heel-strike sample indices, such as a list, tuple, or NumPy array.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        Ordered ``(right_heel_strike_index, next_left_heel_strike_index)`` pairs
+        where the left index occurs after the right index.
+    """
+    right_hs = np.asarray(right_hs).astype(int)
+    left_hs = np.asarray(left_hs).astype(int)
+
+    events = [(int(i), "R") for i in right_hs] + [(int(i), "L") for i in left_hs]
+    events.sort(key=lambda x: x[0])
+
+    segments = []
+    start_idx = None
+    for idx, foot in events:
+        if foot == "R":
+            start_idx = idx
+        elif foot == "L" and start_idx is not None and idx > start_idx:
+            segments.append((start_idx, idx))
+            start_idx = None
+
+    return segments
 
 
-def create_averaged_gait_joint_angles(
+def _build_segment_pairs(heel_strike_index, segments=None):
+    """
+    Build ordered segment boundaries for gait-cycle extraction.
+
+    Parameters
+    ----------
+    heel_strike_index : array-like of int
+        Heel-strike sample indices used to build adjacent full-gait-cycle segments
+        when ``segments`` is not provided.
+    segments : iterable[tuple[int, int]] | None, default None
+        Explicit ``(start, end)`` sample pairs. When provided, these pairs are used
+        directly after integer normalization and invalid empty or reversed pairs are
+        discarded.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        Valid ``(start, end)`` sample index pairs.
+    """
+    if segments is not None:
+        segment_pairs = []
+        for start, end in segments:
+            start = int(start)
+            end = int(end)
+            if end > start:
+                segment_pairs.append((start, end))
+        return segment_pairs
+
+    hs = np.asarray(heel_strike_index, dtype=int)
+    if hs.size < 2:
+        return []
+
+    return [(int(start), int(end)) for start, end in zip(hs[:-1], hs[1:])]
+
+def _create_averaged_gait_joint_angles(
     ik_data: pd.DataFrame,
     heel_strike_index,
     n_points: int = 100,
     interpolate_missing: bool = True,
+    segments=None,
 ) -> pd.DataFrame:
     """
-    Extract gait cycles from inverse kinematics data, (optionally) fill NaNs, interpolate
-    each cycle to a fixed length and return per-sample mean/variance for every joint.
+    Extract gait cycles from inverse kinematics data, fill NaNs, interpolate each
+    cycle to a fixed length and return per-sample mean/variance for every joint.
 
     Parameters
     ----------
@@ -101,8 +221,9 @@ def create_averaged_gait_joint_angles(
     n_points : int, default 100
         Number of samples in the normalized output gait cycle.
     interpolate_missing : bool, default True
-        If True, linearly interpolate NaNs in each joint angle column (extending to
-        both ends). Entirely NaN columns are zero-filled with a warning.
+        Retained for compatibility. Missing joint angle values are always checked;
+        columns with more than 30% NaNs raise an error, and remaining NaNs are
+        linearly interpolated with endpoint extension.
 
     Returns
     -------
@@ -128,27 +249,29 @@ def create_averaged_gait_joint_angles(
         )
     ]
 
-    # Optionally interpolate NaNs in joint angle columns before cycle extraction
-    if interpolate_missing:
-        for col in joint_angles:
-            if ik_data[col].isna().any():
-                filled = ik_data[col].interpolate(method="linear", limit_direction="both")
-                if filled.isna().any():
-                    warnings.warn(
-                        f"Joint angle column '{col}' all-NaN; filling with zeros.",
-                        RuntimeWarning,
-                    )
-                    filled = filled.fillna(0.0)
-                ik_data[col] = filled
+    n_rows = len(ik_data)
+    if n_rows and joint_angles:
+        nan_counts = ik_data[joint_angles].isna().sum()
+        invalid_cols = nan_counts[nan_counts > 0.3 * n_rows].index.tolist()
+        if invalid_cols:
+            raise ValueError(
+                "Joint angle columns contain more than 30% NaNs: "
+                + ", ".join(invalid_cols)
+            )
+        cols_to_fill = nan_counts[nan_counts > 0].index
+        if len(cols_to_fill):
+            ik_data[cols_to_fill] = ik_data[cols_to_fill].interpolate(
+                method="linear",
+                limit_direction="both",
+            )
 
     # Extracts individual gait cycles from raw joint angle data
     joint_angle_cycles = {col: [] for col in joint_angles}
+    segment_pairs = _build_segment_pairs(heel_strike_index, segments)
     for col in joint_angles:
         data = ik_data[col].values
-        for i in range(len(heel_strike_index) - 1):
-            joint_angle_cycles[col].append(
-                data[heel_strike_index[i] : heel_strike_index[i + 1]]
-            )
+        for start, end in segment_pairs:
+            joint_angle_cycles[col].append(data[start:end])
 
     # Interpolates and averages each gait cycle
     n_points = n_points  # Number of samples per normalized gait cycle
@@ -202,16 +325,16 @@ def create_averaged_gait_joint_angles(
     return df
 
 
-# ...existing code...
-def create_averaged_gait_forces(
+def _create_averaged_gait_forces(
     grf_data: pd.DataFrame,
     heel_strike_index,
     channels=None,
     n_points: int = 100,
     interpolate_missing: bool = True,
+    segments=None,
 ) -> pd.DataFrame:
     """
-    Create averaged gait-cycle mean/variance for selected GRF channels.
+    Create averaged gait-cycle mean/variance for GRF forces, points (CoP), and torques.
 
     Parameters
     ----------
@@ -221,6 +344,7 @@ def create_averaged_gait_forces(
         Sample indices of heel strikes delimiting cycles.
     channels : list[str] | None, default None
         Channels to include; if None a canonical subset is used (present columns only).
+        By default includes all available forces, points, and torques.
     n_points : int, default 100
         Samples per normalized gait cycle.
     interpolate_missing : bool, default True
@@ -231,15 +355,35 @@ def create_averaged_gait_forces(
     -------
     pd.DataFrame
         Columns '<channel>_mean' and '<channel>_var' ordered canonically.
+        Includes forces (vx/vy/vz), points (px/py/pz), and torques (x/y/z) for both feet.
     """
-    # Forces order for output columns. First are left foot, then right foot.
+    # Forces, points, and torques order for output columns. First are left foot, then right foot.
+    # Format: Left foot forces, Left foot points, Left foot torques, Right foot forces, Right foot points, Right foot torques
     desired_order = [
+        # Left foot (force plate 1) - Forces
         "1_ground_force_vx",
         "1_ground_force_vy",
         "1_ground_force_vz",
+        # Left foot (force plate 1) - Points (Center of Pressure)
+        "1_ground_force_px",
+        "1_ground_force_py",
+        "1_ground_force_pz",
+        # Left foot (force plate 1) - Torques
+        "1_ground_torque_x",
+        "1_ground_torque_y",
+        "1_ground_torque_z",
+        # Right foot (force plate 2) - Forces
         "ground_force_vx",
         "ground_force_vy",
         "ground_force_vz",
+        # Right foot (force plate 2) - Points (Center of Pressure)
+        "ground_force_px",
+        "ground_force_py",
+        "ground_force_pz",
+        # Right foot (force plate 2) - Torques
+        "ground_torque_x",
+        "ground_torque_y",
+        "ground_torque_z",
     ]
 
     # If user didn't pass channels, use desired_order but keep only existing columns
@@ -266,11 +410,10 @@ def create_averaged_gait_forces(
 
     # Extract cycles
     force_cycles = {ch: [] for ch in channels}
+    segment_pairs = _build_segment_pairs(heel_strike_index, segments)
     for ch in channels:
         data = grf_data[ch].values
-        for i in range(len(heel_strike_index) - 1):
-            start = heel_strike_index[i]
-            end = heel_strike_index[i + 1]
+        for start, end in segment_pairs:
             if end - start <= 1:
                 continue
             force_cycles[ch].append(data[start:end])
@@ -316,14 +459,101 @@ def create_averaged_gait_forces(
     return df
 
 
-def create_averaged_markers(
+def _create_averaged_gait_cop(
+    grf_data: pd.DataFrame,
+    heel_strike_index,
+    n_points: int = 100,
+    interpolate_missing: bool = True,
+) -> pd.DataFrame:
+    """Create averaged gait-cycle mean/variance for GRF force application points (CoP).
+
+    This targets OpenSim-style columns:
+      - 1_ground_force_px/py/pz (force plate 1; typically LEFT)
+      - ground_force_px/py/pz   (force plate 2; typically RIGHT)
+
+    The returned dataframe contains '<channel>_mean' and '<channel>_var' columns
+    in a canonical order matching other tracking terms.
+    """
+
+    desired_order = [
+        "1_ground_force_px",
+        "1_ground_force_py",
+        "1_ground_force_pz",
+        "ground_force_px",
+        "ground_force_py",
+        "ground_force_pz",
+    ]
+    channels = [c for c in desired_order if c in grf_data.columns]
+
+    if interpolate_missing:
+        for ch in channels:
+            if grf_data[ch].isna().any():
+                filled = grf_data[ch].interpolate(method="linear", limit_direction="both")
+                if filled.isna().any():
+                    warnings.warn(
+                        f"CoP channel '{ch}' all-NaN; filling with zeros.",
+                        RuntimeWarning,
+                    )
+                    filled = filled.fillna(0.0)
+                grf_data[ch] = filled
+
+    # Extract cycles
+    cop_cycles = {ch: [] for ch in channels}
+    for ch in channels:
+        data = grf_data[ch].values
+        for i in range(len(heel_strike_index) - 1):
+            start = heel_strike_index[i]
+            end = heel_strike_index[i + 1]
+            if end - start <= 1:
+                continue
+            cop_cycles[ch].append(data[start:end])
+
+    # Interpolate and compute mean/var
+    mean_cycles = {}
+    var_cycles = {}
+    x_new = np.linspace(0, 1, n_points)
+    for ch in channels:
+        cycles = cop_cycles[ch]
+        if len(cycles) == 0:
+            mean_cycles[ch] = np.zeros(n_points)
+            var_cycles[ch] = np.zeros(n_points)
+            continue
+        interpolated = []
+        for cycle in cycles:
+            x_old = np.linspace(0, 1, len(cycle))
+            interp_cycle = np.interp(x_new, x_old, cycle)
+            interpolated.append(interp_cycle)
+        interpolated = np.array(interpolated)
+        mean_cycles[ch] = np.mean(interpolated, axis=0)
+        var_cycles[ch] = np.var(interpolated, axis=0)
+
+    data = {}
+    for ch in channels:
+        data[f"{ch}_mean"] = mean_cycles[ch]
+        data[f"{ch}_var"] = var_cycles[ch]
+
+    df = pd.DataFrame(data)
+
+    ordered_cols = []
+    for ch in channels:
+        mean_col = f"{ch}_mean"
+        var_col = f"{ch}_var"
+        if mean_col in df.columns:
+            ordered_cols.append(mean_col)
+        if var_col in df.columns:
+            ordered_cols.append(var_col)
+    if ordered_cols:
+        df = df[ordered_cols]
+
+    return df
+
+
+def _create_averaged_markers(
     trc_data: pd.DataFrame,
     heel_strike_index,
     n_points: int = 100,
-    treadmill_speed: float | None = None,
-    forward_axis: str = "X",
-    time_column: str = "Time",
     interpolate_missing: bool = True,
+    segments=None,
 ) -> pd.DataFrame:
     """
     Average all markers' Cartesian coordinates over gait cycles.
@@ -331,32 +561,19 @@ def create_averaged_markers(
     Detects markers via columns named '<Marker>_X', '<Marker>_Y', '<Marker>_Z'.
     Returns columns '<Marker>_<Axis>_mean' and '<Marker>_<Axis>_var' for each marker/axis.
 
-    Treadmill adjustment (optional):
-    If ``treadmill_speed`` (m/s) is provided, shift the forward-axis marker
-    coordinate within each gait cycle by a linear ramp from 0 to
-    ``treadmill_speed * cycle_duration``. This converts treadmill-relative
-    trajectories into overground-like forward progression.
-
     Parameters
     ----------
     trc_data : pd.DataFrame
-        TRC dataframe with a 'Time' column (seconds) and marker columns named
+        TRC dataframe with marker columns named
         '<Marker>_X', '<Marker>_Y', '<Marker>_Z'.
     heel_strike_index : array-like
         Sample indices of heel strikes that delimit gait cycles.
     n_points : int, default 100
         Number of samples per normalized gait cycle output.
-    treadmill_speed : float | None, default None
-        Belt speed in m/s. If provided, a forward translation of
-        speed × (cycle duration) is added across the cycle.
-    forward_axis : {"X","Y","Z"}, default "X"
-        Axis considered forward for the translation.
-    time_column : str, default "Time"
-        Name of the time column (seconds). Required if treadmill_speed is set.
     interpolate_missing : bool, default True
-        If True, linearly interpolate NaNs in each marker axis column before
-        cycle segmentation. Leading/trailing NaNs are extended (both
-        directions). Entirely NaN columns are filled with zeros and a warning.
+        Retained for compatibility. Missing marker axis values are always checked;
+        columns with more than 30% NaNs raise an error, and remaining NaNs are
+        linearly interpolated with endpoint extension.
     """
     axes = ("X", "Y", "Z")
 
@@ -377,50 +594,33 @@ def create_averaged_markers(
     if not markers:
         raise KeyError("No markers with X/Y/Z columns found in TRC data.")
 
-    # Optionally interpolate missing marker samples (occlusions) BEFORE segmentation
-    if interpolate_missing:
-        for name in markers:
-            for ax in axes:
-                col = f"{name}_{ax}"
-                series = trc_data[col]
-                if series.isna().any():
-                    filled = series.interpolate(method="linear", limit_direction="both")
-                    if filled.isna().any():
-                        warnings.warn(
-                            f"Column '{col}' contains only NaNs after interpolation; filling with zeros.",
-                            RuntimeWarning,
-                        )
-                        filled = filled.fillna(0.0)
-                    trc_data[col] = filled
+    n_rows = len(trc_data)
+    marker_cols = [f"{name}_{ax}" for name in markers for ax in axes]
+    if n_rows:
+        nan_counts = trc_data[marker_cols].isna().sum()
+        invalid_cols = nan_counts[nan_counts > 0.3 * n_rows].index.tolist()
+        if invalid_cols:
+            raise ValueError(
+                "Marker columns contain more than 30% NaNs: "
+                + ", ".join(invalid_cols)
+            )
+        cols_to_fill = nan_counts[nan_counts > 0].index
+        if len(cols_to_fill):
+            trc_data[cols_to_fill] = trc_data[cols_to_fill].interpolate(
+                method="linear",
+                limit_direction="both",
+            )
 
     # Collect segments per marker/axis between heel strikes
     cycles = {name: {ax: [] for ax in axes} for name in markers}
-    hs = np.asarray(heel_strike_index).astype(int)
-    has_time = time_column in trc_data.columns
-    for i in range(len(hs) - 1):
-        start = hs[i]
-        end = hs[i + 1]
+    segment_pairs = _build_segment_pairs(heel_strike_index, segments)
+    for start, end in segment_pairs:
         if end - start <= 1:
             continue
-        # Determine cycle duration if treadmill translation is requested
-        if treadmill_speed is not None:
-            if not has_time:
-                # Without explicit time, we cannot construct a metrically correct ramp.
-                # Fall back to skipping the treadmill adjustment for this cycle.
-                cycle_duration = None
-            else:
-                tseg = trc_data[time_column].values[start:end]
-                cycle_duration = float(tseg[-1] - tseg[0]) if len(tseg) > 1 else 0.0
         for name in markers:
             for ax in axes:
                 series = trc_data[f"{name}_{ax}"].values
                 seg = series[start:end]
-                # Apply treadmill forward translation as a linear ramp over this segment
-                if (treadmill_speed is not None) and (cycle_duration is not None) and (ax == forward_axis):
-                    # Build a per-sample ramp from 0 to v*T over the segment length
-                    if len(seg) > 1:
-                        ramp = np.linspace(0.0, treadmill_speed * cycle_duration, len(seg))
-                        seg = seg + ramp
                 cycles[name][ax].append(seg)
 
 
@@ -438,8 +638,6 @@ def create_averaged_markers(
             for seg in segs:
                 x_old = np.linspace(0, 1, len(seg))
                 interp = np.interp(x_new, x_old, seg)
-                # If treadmill translation requested but time was missing for this cycle, we cannot add a
-                # metrically correct ramp post-hoc. We've already added ramps when cycles had time.
                 interp_segs.append(interp)
             arr = np.vstack(interp_segs)
             out[f"{name}_{ax}_mean"] = np.mean(arr, axis=0)
@@ -459,11 +657,13 @@ def create_averaged_markers(
 
 
 def segment_gait_averages(
+    grf_file: str | Path | pd.DataFrame | None = None,
+    ik_file: str | Path | pd.DataFrame | None = None,
+    trc_file: str | Path | pd.DataFrame | None = None,
     n_points: int = 100,
-    grf_channel: str = "ground_force_vy",
-    treadmill_speed: float | None = None,
-    forward_axis: str = "X",
-    time_column: str = "Time",
+    grf_channel_right: str = "ground_force_vy",
+    gait_cycle: str = "full",
+    grf_channel_left: str = "1_ground_force_vy",
     interpolate_missing: bool = True
 ):
     """
@@ -471,136 +671,97 @@ def segment_gait_averages(
 
     Parameters
     ----------
+    grf_file : str | Path | pd.DataFrame | None
+        Path to GRF file or already-loaded GRF DataFrame. Required for heel strike detection.
+    ik_file : str | Path | pd.DataFrame | None
+        Path to IK file or already-loaded IK DataFrame (optional).
+    trc_file : str | Path | pd.DataFrame | None
+        Path to TRC file or already-loaded TRC DataFrame (optional).
     n_points : int, default 100
         Samples per normalized gait cycle for each averaged signal.
-    grf_channel : str, default 'ground_force_vy'
-        Vertical GRF channel used for heel strike detection.
-    treadmill_speed : float | None
-        If provided, forward translation (belt * time) added to marker forward axis.
-    forward_axis : {"X","Y","Z"}, default "X"
-        Axis considered forward when applying treadmill translation.
-    time_column : str, default 'Time'
-        Name of TRC time column.
+    grf_channel_right : str, default 'ground_force_vy'
+        Right-foot vertical GRF channel used for heel strike detection.
+    gait_cycle : {'full','half'}, default 'full'
+        'full' uses right heel strike to right heel strike.
+        'half' uses right heel strike to the next left heel strike.
+    grf_channel_left : str, default '1_ground_force_vy'
+        Left-foot vertical GRF channel used for half-cycle segmentation.
     interpolate_missing : bool, default True
         Global default for filling NaNs in angles/forces/markers.
-    interpolate_missing_angles / forces / markers : bool | None
-        Override flags (if None, fall back to global default).
 
     Returns
     -------
     tuple[pd.DataFrame | None, pd.DataFrame | None, pd.DataFrame | None]
         (averaged_joint_angles, averaged_grfs, averaged_markers)
     """
-    ik_df, grf_df, trc_df = read_tracking_objective_files()
+    
+    if grf_file is None:
+        raise ValueError("`grf_file` must be provided for heel strike detection.")
 
+    ik_df, grf_df, trc_df = read_tracking_objective_files(trc_file=trc_file, grf_file=grf_file, ik_file=ik_file)
 
     # Heel strikes (only if GRF available)
-    if grf_df is not None:
-        hs_idx = detect_heel_strikes_from_grf(
-            grf_df, channel=grf_channel, force_increase=500.0, time_points=20
-        )
-    else:
-        hs_idx = np.array([0, len(trc_df)]) if trc_df is not None else np.array([0, 1])
+    if grf_df is None:
+        raise ValueError("GRF data is required to detect heel strikes for gait segmentation.")
 
+    right_hs = detect_heel_strikes_from_grf(
+        grf_df,
+        channel=grf_channel_right,
+        force_threshold=50.0,
+        min_separation_frames=50,
+    )
+
+    gait_cycle = (gait_cycle or "full").lower()
+    if gait_cycle in ("full", "gait_cycle_full"):
+        hs_idx = right_hs
+        segments = None
+    elif gait_cycle in ("half", "gait_cycle_half"):
+        left_hs = detect_heel_strikes_from_grf(
+            grf_df,
+            channel=grf_channel_left,
+            force_threshold=50.0,
+            min_separation_frames=50,
+        )
+        segments = build_half_gait_segments(right_hs, left_hs)
+        if not segments:
+            raise ValueError("No half-gait segments found (right HS to next left HS).")
+        hs_idx = right_hs
+    else:
+        raise ValueError("gait_cycle must be 'full' or 'half'.")
 
     gait_avg_joint_angles = None
     gait_avg_grfs = None
     gait_avg_markers = None
 
-
     if ik_df is not None:
-        gait_avg_joint_angles = create_averaged_gait_joint_angles(
+        gait_avg_joint_angles = _create_averaged_gait_joint_angles(
             ik_df,
             hs_idx,
             n_points=n_points,
-            interpolate_missing=interpolate_missing
+            interpolate_missing=interpolate_missing,
+            segments=segments,
         )
 
     if grf_df is not None:
-        gait_avg_grfs = create_averaged_gait_forces(
+        gait_avg_grfs = _create_averaged_gait_forces(
             grf_df,
             hs_idx,
             n_points=n_points,
-            interpolate_missing=interpolate_missing
+            interpolate_missing=interpolate_missing,
+            segments=segments,
         )
 
     if trc_df is not None:
-        gait_avg_markers = create_averaged_markers(
+        gait_avg_markers = _create_averaged_markers(
             trc_df,
             hs_idx,
             n_points=n_points,
-            treadmill_speed=treadmill_speed,
-            forward_axis=forward_axis,
-            time_column=time_column,
-            interpolate_missing=interpolate_missing
+            interpolate_missing=interpolate_missing,
+            segments=segments,
         )
 
     return gait_avg_joint_angles, gait_avg_grfs, gait_avg_markers
 
 
-# Plot averaged joint angles with variance
-if __name__ == "__main__":
-    
-    ik_df, grf_df, trc_df = read_tracking_objective_files()
-
-    # find right certical grf forces
-    right_vgrf = grf_df["ground_force_vy"].values
-
-    right_hs_idx = find_heel_strikes(right_vgrf, force_increase=500, time_points=20)
-
-    gait_avg_joint_angles, gait_avg_grfs, gait_avg_markers = segment_gait_averages(n_points=100, treadmill_speed=1.3)
-    gait_avg_markers.to_csv("gait_averaged_markers.csv", index=False)
-
-
-    # A gait cycle can be defined as the period between two consecutive# heel strikes for the same foot
-
-    right_gait_cycles = []
-    for i in range(len(right_hs_idx) - 1):
-        right_gait_cycles.append(right_vgrf[right_hs_idx[i] : right_hs_idx[i + 1]])
-
-    # compute duration of each gait cycle and average over them
-    cycle_durations = [len(cycle) for cycle in right_gait_cycles]
-    avg_cycle_duration = np.mean(cycle_durations) / 100
-
-    # print how many gait cycles were detected
-    print(len(right_gait_cycles), "right foot gait cycles detected.")
-
-    # print average durationof gait cycles
-    print(f"Average gait cycle duration: {avg_cycle_duration:.2f} (s)")
-
-    # Plot first 1000 samples
-    plt.figure(figsize=(10, 5))
-    plt.plot(right_vgrf[:1000], label="right_vGRF")
-
-    for idx in right_hs_idx[right_hs_idx < 1000]:
-        plt.axvline(
-            x=idx,
-            color="r",
-            linestyle="--",
-            alpha=0.7,
-            label="Heel Strike" if idx == right_hs_idx[0] else "",
-        )
-
-    plt.xlabel("Sample")
-    plt.ylabel("left_vGRF [N]")
-    plt.legend()
-    plt.title("Heel strike detection (first 1000 samples)")
-    plt.show()
-
-    # plot selected joint
-    # mean = gait_avg_joint_angles["knee_angle_l_mean"]
-    # std = np.sqrt(gait_avg_joint_angles["knee_angle_l_var"])
-    # x = np.linspace(0, 100, len(mean))
-
-    # plt.figure(figsize=(10, 6))
-    # plt.plot(x, mean, label="Mean")
-    # plt.fill_between(x, mean - std, mean + std, alpha=0.3, label="Standard Deviation")
-    # plt.title("Hip Flexion: Mean and Standard Deviation over Gait Cycle")
-    # plt.xlabel("Gait Cycle (%)")
-    # plt.ylabel("Hip Flexion (degrees)")
-    # plt.legend()
-    # plt.grid(True)
-    # plt.tight_layout()
-    # plt.show()
 
 

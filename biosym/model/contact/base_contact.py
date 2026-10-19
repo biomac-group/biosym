@@ -16,6 +16,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from biosym.utils.useful_functions import rotation_matrix_xyz
+
 
 class BaseContact(ABC):
     """
@@ -141,6 +143,49 @@ class BaseContact(ABC):
             return jnp.bincount(idx, weights=weights, length=n_bodies)
 
         return jax.vmap(_bincount)(mapping, contributions.T).T
+
+    def _configure_plot_frame(self, slope_deg):
+        """Cache the model-to-global rotation used by contact visualization."""
+        self._plot_rotation = rotation_matrix_xyz(
+            [0.0, 0.0, float(slope_deg or 0.0)],
+            force_2d=True,
+            degrees=True,
+        )
+
+    def _to_plot_frame(self, values):
+        """Rotate model-frame points or vectors into the global display frame."""
+        return np.asarray(values) @ self._plot_rotation.T
+
+    def _plot_ground(self, ax, case, non_zero_axes):
+        """Draw the model-frame y=0 ground in the global display frame."""
+        if case == "2D":
+            floor_local = np.array([[-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
+            floor_global = self._to_plot_frame(floor_local)
+            floor_x = floor_global[:, non_zero_axes[0]]
+            floor_y = floor_global[:, non_zero_axes[1]]
+            return ax.fill_between(
+                floor_x,
+                -10.0,
+                floor_y,
+                color="grey",
+                alpha=0.5,
+            )
+
+        floor_x, floor_z = np.meshgrid(
+            np.linspace(-5.0, 5.0, 10),
+            np.linspace(-5.0, 5.0, 10),
+        )
+        floor_local = np.stack(
+            (floor_x, np.zeros_like(floor_x), floor_z), axis=-1
+        )
+        floor_global = self._to_plot_frame(floor_local)
+        return ax.plot_surface(
+            floor_global[..., 0],
+            floor_global[..., 1],
+            floor_global[..., 2],
+            color="grey",
+            alpha=0.5,
+        )
 
     # ------------------------------------------------------------------
     # Force-law-specific interface -- abstract.

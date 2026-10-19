@@ -9,5 +9,31 @@
 
 - **Agent Personas / Profiles**: Refer to and follow the specialized guidelines for agent roles documented under [agent_profiles](file:///Users/markusgambietz/PhD/01_Python_Projects/biosym/skills/agent_profiles) (e.g., `release_gatekeeper.md` for release and documentation quality, `lean_skeptic.md` for backward compatibility checks, etc.) when performing relevant tasks.
 
+## Function Docstrings
+
+When creating or updating Python functions, use NumPy-style docstrings with this structure:
+
+```python
+def example_function(arg_one, arg_two):
+    """
+    Brief imperative summary of what the function builds, returns, or performs.
+
+    Parameters
+    ----------
+    arg_one : array-like of int
+        Description of the first argument, including accepted concrete types when
+        useful, such as a list, tuple, or NumPy array.
+    arg_two : str
+        Description of the second argument.
+
+    Returns
+    -------
+        Description of the returned value, including ordering or validity rules
+        when relevant.
+    """
+```
+
+Keep parameter and return descriptions specific to the function, and include only
+sections that apply.
+
 - **Changelog**: When making changes to the codebase, update the changelog accordingly in the section for the next version bump. The changelog is located in "CHANGELOG.md". Ensure that the changelog entry is clear, concise, and accurately reflects the changes made.
-    

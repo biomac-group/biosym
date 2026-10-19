@@ -12,6 +12,7 @@ import jax.numpy as jnp
 
 from biosym.objectives import *
 from biosym.utils import states
+from biosym.utils.tracking_data import TrackingData
 
 
 class ObjectiveFunction:
@@ -68,6 +69,7 @@ class ObjectiveFunction:
         self._objectives = []
         self.required_variables = {"states": [], "constants": [], "calculated": []}
         self.weights = settings.get("weights", [])
+        self.tracking_data = self._load_tracking_data()
         for objective in settings.get("objectives", []):
             self.add_objective(
                 objective.get("name"),
@@ -80,6 +82,14 @@ class ObjectiveFunction:
             setattr(self.model, "_biosym_objective", self)
         except Exception:
             pass
+
+    def _load_tracking_data(self):
+        """Load and preprocess the optional shared tracking-data configuration."""
+        config = self.settings.get("tracking_data")
+        if not config:
+            return None
+
+        return TrackingData.from_config(**dict(config)).preprocess(self.settings["nnodes"])
 
     def _compile_callables(self):
         """
@@ -121,16 +131,23 @@ class ObjectiveFunction:
         - Required variables are tracked and accumulated across objectives
         """
         weight = float(weight)
+        objective_kwargs = dict(kwargs or {})
+        if self.tracking_data is not None and name in (
+            "track_markers",
+            "track_grf",
+            "track_angles",
+        ):
+            objective_kwargs["tracking_data"] = self.tracking_data
         if isinstance(name, str):
             objective_class = globals().get(name)
             if objective_class:
                 objective = objective_class.Objective(
-                    self.model, self.settings, **kwargs if kwargs else {}
+                    self.model, self.settings, **objective_kwargs
                 )
             else:
                 raise ValueError(f"Objective class '{name}' not found.")
         elif hasattr(name, "__init__"):
-            objective = name(self.model, self.settings, **kwargs if kwargs else {})
+            objective = name(self.model, self.settings, **objective_kwargs)
         else:
             raise ValueError("Invalid objective object provided.")
 
