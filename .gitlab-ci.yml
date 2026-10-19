@@ -42,6 +42,7 @@ docs:
   stage: deploy
   <<: *python_base
   script:
+    - apt-get install -y --no-install-recommends ffmpeg  # Encode gallery animations
     - uv sync --group docs  # Install documentation dependencies
     - uv run poe docs  # Build documentation
     - cp -r docs/_build/html ./html_docs
