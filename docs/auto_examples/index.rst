@@ -5,34 +5,35 @@
 Basic Examples
 ==============
 
-This directory contains examples demonstrating the biosym library functionality.
+These tutorials introduce the main biosym workflows through explanatory text,
+executable Python code, and figures. Select an example below to read the complete
+tutorial or download its Python script and notebook.
 
 Available Examples
 ------------------
 
-**gait2d.py**
-    2D gait simulation
-    * Loading 2D model
-    * Standing and walking optimal control problems
-
 **interacting_with_models.py**
-    Basic model interface demonstration:
-    
-    * Model loading and structure inspection
-    * State vector organization and manipulation
-    * Model functions
+    Load a model, inspect its states, and evaluate kinematics and dynamics.
 
 **batching.py**
-    Demonstration of batching capabilities in biosym:
-    
-    * How to use batched operations for model simulations
-    * Performance comparison between batched and non-batched simulations
+    Batch model evaluations with JAX and compare execution times.
+
+**gait2d.py**
+    Build standing and walking optimal control problems for a 2D gait model.
+
+**tracking_script.py**
+    Tracking Simulations in 2D: load experimental data, prepare average gait
+    trajectories, configure tracking objectives for walking, and monitor solver
+    progress with optional iteration logging and a Dash dashboard.
+
+Model and Data Files
+--------------------
+
+The tutorials use models from ``tests/models/`` and experimental measurements
+from ``example_data/``. Run the downloaded scripts from a repository checkout
+so that these accompanying files are available.
 
 
-Model Files
------------
-
-Examples use models from ``../tests/models/gait2d_torque/gait2d_torque.yaml``
 
 
 .. raw:: html
@@ -60,6 +61,23 @@ Examples use models from ``../tests/models/gait2d_torque/gait2d_torque.yaml``
 .. raw:: html
 
       <div class="sphx-glr-thumbnail-title">Batching</div>
+    </div>
+
+
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="Tracking objectives compare a simulated movement with experimental measurements. Before making that comparison, marker positions, ground reaction forces, and joint angles need a common time grid, consistent units, and a coordinate frame that matches the model.">
+
+.. only:: html
+
+  .. image:: /auto_examples/images/thumb/sphx_glr_tracking_script_thumb.png
+    :alt:
+
+  :doc:`/auto_examples/tracking_script`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">Tracking Simulations in 2D</div>
     </div>
 
 
@@ -108,6 +126,7 @@ Examples use models from ``../tests/models/gait2d_torque/gait2d_torque.yaml``
    :hidden:
 
    /auto_examples/batching
+   /auto_examples/tracking_script
    /auto_examples/interacting_with_models
    /auto_examples/gait2d
 
