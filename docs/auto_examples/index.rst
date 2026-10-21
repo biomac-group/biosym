@@ -152,7 +152,7 @@ Advanced Examples
 
 .. only:: html
 
-  .. image:: /auto_examples/advanced/images/thumb/sphx_glr_sliding_contact_gait2d_thumb.gif
+  .. image:: /auto_examples/advanced/images/thumb/sphx_glr_sliding_contact_gait2d_thumb.png
     :alt:
 
   :doc:`/auto_examples/advanced/sliding_contact_gait2d`
