@@ -740,11 +740,19 @@ def fig_convergence(data):
 def fig_summary(data):
     """One page: key numbers, weighted objective terms with shares, the
     smallest margin of every inequality constraint (red = active rows), and
-    peak (light) / rms (dark) |u| of the most used actuators."""
+    peak (light) / rms (dark) |u| of the most used actuators.
+
+    Laid out with matplotlib's constrained layout, so tick labels (long
+    constraint and objective names) and value annotations stay inside the
+    page; each bar axis gets head room for its annotations."""
     met = getattr(data, "metrics", None) or {}
     plt = _plt()
     fig = plt.figure(figsize=(11, 7.6))
-    gs = fig.add_gridspec(2, 2, width_ratios=[1, 1.15], hspace=0.38, wspace=0.42)
+    if safe(lambda: fig.set_layout_engine("constrained", w_pad=0.08, h_pad=0.08,
+                                          wspace=0.06, hspace=0.08)) is None \
+            and fig.get_layout_engine() is None:
+        fig.subplots_adjust(left=0.17, right=0.97, top=0.9, bottom=0.07, wspace=0.75, hspace=0.38)
+    gs = fig.add_gridspec(2, 2, width_ratios=[1, 1.15])
     # --- key numbers
     ax = fig.add_subplot(gs[0, 0])
     ax.axis("off")
@@ -781,7 +789,7 @@ def fig_summary(data):
     import textwrap
     wrapped = []
     for ln in lines:
-        wrapped += textwrap.wrap(ln, 58, subsequent_indent="  ") or [""]
+        wrapped += textwrap.wrap(ln, 60, subsequent_indent="  ") or [""]
     ax.text(0, 1, "\n".join(wrapped), va="top", ha="left", fontsize=7.5, family="monospace",
             transform=ax.transAxes)
     ax.set_title("Solution", loc="left", fontweight="bold")
@@ -797,6 +805,9 @@ def fig_summary(data):
             sh = terms[n].get("share")
             ax.annotate(f"{v:.3e}" + (f"  ({100*sh:.0f}%)" if sh is not None else ""),
                         (v, yk), xytext=(3, -2.5), textcoords="offset points", fontsize=6.5)
+        vmax = max([abs(v) for v in vals] + [1e-30])
+        ax.set_xlim(min(0.0, min(vals)), 1.45 * vmax)     # head room for the labels
+        ax.set_ylim(-0.6, len(names) - 0.4)
         ax.set_yticks(y)
         ax.set_yticklabels(names)
         ax.grid(axis="y", alpha=0)
@@ -805,18 +816,24 @@ def fig_summary(data):
     ax = fig.add_subplot(gs[1, 0])
     rows = [(n, r) for n, r in c.get("terms", {}).items() if "min_margin" in r]
     if rows:
+        floor = 1e-10
         y = np.arange(len(rows))[::-1]
-        mm = np.array([max(r["min_margin"], 1e-10) for _, r in rows])
+        mm = np.array([max(r["min_margin"], floor) for _, r in rows])
         cols = ["#d62728" if r.get("n_active") else "#7f7f7f" for _, r in rows]
-        ax.barh(y, mm, color=cols)
+        ax.barh(y, mm - 0.5 * floor, left=0.5 * floor, color=cols)
         ax.set_xscale("log")
-        for yk, (n, r) in zip(y, rows):
+        for k, (n, r) in enumerate(rows):
             if r.get("n_active"):
-                ax.annotate(f"{r['n_active']}/{r['rows']} active", (mm[len(rows) - 1 - yk], yk),
-                            xytext=(3, -2.5), textcoords="offset points", fontsize=6.5,
-                            color="#d62728")
+                txt, col = f"{r['n_active']}/{r['rows']} active", "#d62728"
+            else:
+                txt, col = f"{r['min_margin']:.1e}", "#555"
+            ax.annotate(txt, (mm[k], y[k]), xytext=(3, -2.5), textcoords="offset points",
+                        fontsize=6.5, color=col)
+        ax.set_xlim(0.5 * floor, max(float(mm.max()) * 30, 1e-6))
+        ax.set_ylim(-0.6, len(rows) - 0.4)
         ax.set_yticks(y)
         ax.set_yticklabels([n for n, _ in rows])
+        ax.set_xlabel("smallest margin of the constraint's rows (scaled residual)")
         ax.grid(axis="y", alpha=0)
     ax.set_title("Inequality constraints: smallest margin (red = active)", loc="left",
                  fontweight="bold")
@@ -832,6 +849,7 @@ def fig_summary(data):
         ax.barh(y, pk, color="#c7d7ea", label="peak")
         ax.barh(y, rms, color="#4c72b0", height=0.45, label="rms")
         ax.axvline(1.0, color="#d62728", ls=":", lw=1)
+        ax.set_ylim(-0.6, len(items) - 0.4)
         ax.set_yticks(y)
         ax.set_yticklabels([_pretty(n) for n, _ in items])
         ax.set_xlabel("|u| (fraction of strength)")
@@ -839,9 +857,7 @@ def fig_summary(data):
         ax.grid(axis="y", alpha=0)
     ax.set_title("Actuator use (highest first)", loc="left", fontweight="bold")
     fig.suptitle("Summary", x=0.01, ha="left")
-    fig.subplots_adjust(left=0.05, right=0.97, top=0.9, bottom=0.07)
     return fig
-
 
 FIGURES = dict(summary=fig_summary, kinematics=fig_kinematics, velocities=fig_velocities,
                accelerations=fig_accelerations, kinetics=fig_kinetics, controls=fig_controls,
