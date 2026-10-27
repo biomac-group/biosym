@@ -6,17 +6,15 @@ import jax.numpy as jnp
 import numpy as np
 
 from biosym.constraints.base_constraint import BaseConstraint
-from biosym.objectives.contact_share_term import node_shares, shortfall
 
 
 class Constraint(BaseConstraint):
     """
     Constraint requiring contacts to carry a minimum share of body weight.
 
-    The same requirement as contact_share_term, enforced rather than priced.
-    Both read the load through the same node_shares/shortfall helpers, so
-    they can only ever differ in how they respond to a shortfall, never in
-    what they measure.
+    Every named contact must carry at least f_min of body weight (mode
+    "share"), or the named contacts together must at every node (mode
+    "support"). The load is read by node_shares/shortfall below.
 
     Why enforce rather than price: a bounded penalty can always be bought.
     e.g., in a quadrupedal standing problem the rearing solutions 
@@ -26,8 +24,20 @@ class Constraint(BaseConstraint):
     As a constraint that whole family is infeasible instead, 
     so the solver cannot settle there at all.
 
-    Modes are contact_share_term's, unchanged: "share" is per contact and
-    cycle-averaged, "support" is the total across contacts at every node.
+    Modes
+    -----
+    "share" (default)
+        Per contact, averaged over the nodes. A standing animal supports
+        itself on all named feet, and a walking one loads each of them at
+        some point in the stride. The average is what makes it usable during
+        locomotion: a swing limb carries zero at any single instant. For a
+        single-node standing problem the average is the instant. Blind spot:
+        one brief hard impact satisfies it as well as continuous support.
+    "support"
+        The total across the named contacts, at every node: the "never
+        airborne" claim, which separates a walk from a hop or a bound. It
+        says nothing about which limb is down. f_min is then a total across
+        limbs, so it wants something nearer 0.3 than 0.05.
 
     The requirement is stated as a one-sided inequality: the residual is the
     margin (share - f_min) / f_min and get_bounds returns cl = 0, cu = +inf.
@@ -146,6 +156,66 @@ class Constraint(BaseConstraint):
         n = self.get_n_constraints()
         return np.zeros(n), np.full(n, 2e19)
 
+# ----------------------------------------------------------------------
+# Measurement helpers (formerly in objectives/contact_share_term.py).
+# ----------------------------------------------------------------------
+def _materialise(states, model):
+    """Fill the derived fields the optimizer leaves as None.
+
+    force_fn takes the full model state vector (model._symbols order), but
+    opt_states drops qdd/tau/ext_forces/ext_torques since they are not
+    decision variables. Contact force depends only on q and qd,
+    so zeros are correct here.
+    """
+    fills = {}
+    if states.qdd is None:
+        fills["qdd"] = jnp.zeros(model.accs.n)
+    if states.tau is None:
+        fills["tau"] = jnp.zeros(model.tau.n)
+    if states.ext_forces is None:
+        fills["ext_forces"] = jnp.zeros(model.ext_forces.n)
+    if states.ext_torques is None:
+        fills["ext_torques"] = jnp.zeros(model.ext_torques.n)
+    return states.replace(**fills) if fills else states
+
+
+def node_shares(states_list, model, force_fn, settings, info):
+    """Vertical force at each named contact, per node, as a fraction of BW.
+
+    Shape (n_nodes, n_contacts).
+    """
+    s = states_list.states if hasattr(states_list, "states") else states_list
+    c_flat = model.default_constants.filter("model").flatten()
+    nnodes = settings["nnodes"]
+
+    def node_forces(node_states):
+        s_flat = _materialise(node_states, model).filter("model").flatten()
+        forces = jnp.asarray(force_fn(*s_flat, *c_flat))     # (n_contrib, 3)
+        return forces[info["rows"], info["axis"]]
+
+    q = jnp.asarray(s.q)
+    if q.ndim == 1:
+        fy = node_forces(s)[None, :]
+    else:
+        # vmap rather than a Python loop over nodes: the loop would inline one
+        # copy of the contact force expression per node into the traced graph,
+        # so compile time (and the gradient's) grows linearly with nnodes --
+        # minutes at 20 nodes. vmap traces the body once and batches it.
+        fy = jax.vmap(node_forces)(s[:nnodes])
+    return fy / info["body_weight"]
+
+
+def shortfall(shares, info):
+    """How far short of the requirement each row falls, positive when unmet.
+
+    "share" gives one row per contact (its cycle mean); "support" gives one
+    row per node (the total across contacts at that node).
+    """
+    if info["mode"] == "share":
+        return info["f_min"] - jnp.mean(shares, axis=0)
+    return info["f_min"] - jnp.sum(shares, axis=1)
+
+
 def _margin(states_list, model, force_fn, settings, info):
     """(share - f_min) / f_min, per row.
 
@@ -169,7 +239,7 @@ def confun(states_list, globals_dict, model, force_fn, settings, info):
     param globals_dict: Global variables (unused: contact force depends on
         pose and velocity alone, not on duration or speed).
     param model: biosym model object.
-    param force_fn: The contact model's lambdified per-contribution forces.
+    param force_fn: The contact model's per-contribution forces (force_fn).
     param settings: Settings for the constraint.
     param info: Information about the constraint.
     return: The constraint residual, zero when the requirement is met.
