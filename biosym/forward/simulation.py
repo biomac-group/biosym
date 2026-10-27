@@ -8,7 +8,7 @@ from jax.experimental.ode import odeint
 import biosym.utils.states as stat
 
 # Caching functions in this module is unwanted.
-jax.config.update("jax_persistent_cache_min_compile_time_secs", 200)
+#jax.config.update("jax_persistent_cache_min_compile_time_secs", 200)
 
 
 class SimulationEnvironment:

@@ -1,7 +1,6 @@
 
 import jax.numpy as jnp
 import numpy as np
-from sympy import Matrix, lambdify, sqrt
 
 from biosym.model.contact.base_contact import BaseContact
 
@@ -28,8 +27,8 @@ class SpringDamper(BaseContact):
     Application point: see BaseContact (application_point="contact" by
     default; "center" for the old behaviour).
 
-    Parameters are hardcoded into the symbolic expression, so this law adds no
-    states and no constants to the optimization.
+    Parameters are hardcoded (plain floats in the force formula), so this law
+    adds no states and no constants to the optimization.
     """
 
     def __init__(self, pairs, k, b, mu, eps_depth=1e-3, v_reg=1e-2, grad_bias=1e-1, **kwargs):
@@ -58,34 +57,35 @@ class SpringDamper(BaseContact):
         return []
 
     # ------------------------------------------------------------------
-    # The spring-damper per-pair force formula.
+    # The spring-damper force formula, batched over pairs (pure JAX).
     # ------------------------------------------------------------------
     def _pair_force(self, pen):
-        """Symbolic (3, 1) contact force on the feature, from one penetration
-        dict. The reaction on `other` is added by process_eom."""
+        """(n_pairs, 3) contact force on each pair's feature, from the
+        penetration dict of arrays. The reaction on a real-body `other` is
+        added by BaseContact._contributions."""
         x = pen["depth"]
         xdot = pen["normal_velocity"]
         normal = pen["normal"]
         vt = pen["tangential_velocity"]
 
         # Smooth positive depth: ~x when penetrating, ~0 when clear.
-        x_pos = 0.5 * (sqrt(x ** 2 + self.eps_depth ** 2) + x)
+        x_pos = 0.5 * (jnp.sqrt(x ** 2 + self.eps_depth ** 2) + x)
 
         # Linear elastic term with linear (velocity-proportional) damping,
         # plus a small bias linear in raw (unsmoothed) depth so a nonzero
         # gradient toward contact survives even where x_pos has flattened
         # out to ~0 (legacy "point towards ground" term).
         f_n = self.k_eff * x_pos * (1 + self.b * xdot) + self.grad_bias * x
-        force_normal = f_n * normal
+        force_normal = f_n[:, None] * normal
 
         # Smoothed single-coefficient Coulomb friction.
-        v_s_sq = vt.dot(vt)
-        force_friction = -self.mu * f_n * vt / sqrt(v_s_sq + self.v_reg ** 2)
+        v_s_sq = jnp.sum(vt * vt, axis=1)
+        force_friction = -self.mu * f_n[:, None] * vt / jnp.sqrt(v_s_sq + self.v_reg ** 2)[:, None]
 
         return force_normal + force_friction
 
     # ------------------------------------------------------------------
-    # Symbolic assembly.
+    # Setup.
     # ------------------------------------------------------------------
     def process_eom(self, model, **kwargs):
         # Body-weight scaling, as in the legacy ContactPoints. Done here (not
@@ -94,56 +94,11 @@ class SpringDamper(BaseContact):
         body_weight = kwargs.get("body_weight", 1.0)  # Newtons (mass * g)
         self.k_eff = self.k * body_weight
 
+        # Geometry placement + static index arrays (numeric; nothing symbolic
+        # is built, so adding geometries does not grow the compiled code).
         self._build_geometries(model)
 
-        body_keys = list(model.rigid_bodies.keys())
-        force_exprs, pos_exprs, app_exprs = [], [], []
-        contrib_body_slot, contrib_fk_idx = [], []
-
-        def _add_contribution(force_expr, geometry, app_point):
-            force_exprs.append(force_expr)
-            pos_exprs.append(geometry.pos_expr)      # geometry reference point (plotting)
-            app_exprs.append(app_point)              # where the force acts (moments)
-            contrib_body_slot.append(self._body_index(geometry.parent_body))
-            contrib_fk_idx.append(body_keys.index(geometry.parent_body))
-
-        for feature, other in self.pairs:
-            pen = feature.penetration(other)
-            force_on_feature = self._pair_force(pen)
-            # Force and reaction share one application point (see
-            # BaseContact._application_point).
-            app_point = self._application_point(feature, pen)
-
-            _add_contribution(force_on_feature, feature, app_point)
-            if other.parent_body != "ground_frame":
-                _add_contribution(-force_on_feature, other, app_point)
-
-        force_matrix = Matrix.vstack(*[f.T for f in force_exprs])
-        pos_matrix = Matrix.vstack(*[p.T for p in pos_exprs])
-        app_matrix = Matrix.vstack(*[a.T for a in app_exprs])
-        self.force_fn = lambdify(model._symbols, force_matrix, modules="jax", cse=True, docstring_limit=2)
-        self.pos_fn = lambdify(model._symbols, pos_matrix, modules="jax", cse=True, docstring_limit=2)
-        self.app_fn = lambdify(model._symbols, app_matrix, modules="jax", cse=True, docstring_limit=2)
-
-        self._contrib_body_slot = np.array(contrib_body_slot)
-        self._contrib_fk_idx = np.array(contrib_fk_idx)
-
-    # ------------------------------------------------------------------
-    # Numeric evaluation (pure JAX -- differentiated & jitted upstream).
-    # ------------------------------------------------------------------
-    def forward(self, states, constants, model):
-        s_flat = states.filter('model').flatten()
-        c_flat = constants.filter('model').flatten()
-        forces = self.force_fn(*s_flat, *c_flat)
-        app_points = self.app_fn(*s_flat, *c_flat)   # (n_contrib, 3) where each force acts
-
-        body_positions = model.run["FK"](states, constants)[self._contrib_fk_idx]
-        moment_arms = app_points - body_positions
-        moments = jnp.cross(moment_arms, forces)
-
-        body_forces = self._aggregate_to_bodies(forces, self._contrib_body_slot)
-        body_moments = self._aggregate_to_bodies(moments, self._contrib_body_slot)
-        return body_forces, body_moments
+    # forward(), force_fn/pos_fn/app_fn/kin_fn: see BaseContact.
 
     def reset(self):
         pass

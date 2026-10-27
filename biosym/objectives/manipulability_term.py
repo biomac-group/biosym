@@ -275,4 +275,6 @@ def objfun(states_list, globals_dict, model, pos_fn, settings, info):
     q = jnp.asarray(s.q)
     if q.ndim == 1:
         return node_cost(s)
-    return jnp.mean(jnp.stack([node_cost(s[k]) for k in range(nnodes)]))
+    # vmap rather than a Python loop over nodes, so compile time does not grow
+    # with nnodes (same reasoning as com_height / hip_height / contact_share).
+    return jnp.mean(jax.vmap(node_cost)(s[:nnodes]))

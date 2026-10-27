@@ -147,15 +147,10 @@ class Constraint(BaseConstraint):
         self.v_smooth = float(v_s)
 
         # Slip velocity and contact normal per pair, from the same geometry
-        # the force law uses: one fused lambdify, (n_pairs, 6) = [v_t | n].
-        from sympy import Matrix, lambdify
-        rows = []
-        for feature, other in cm.pairs:
-            pen = feature.penetration(other)
-            rows.append(Matrix.vstack(Matrix(pen["tangential_velocity"]),
-                                      Matrix(pen["normal"])).T)
-        self._kin_fn = lambdify(model._symbols, Matrix.vstack(*rows),
-                                modules="jax", cse=True, docstring_limit=2)
+        # the force law uses, (n_pairs, 6) = [v_t | n]. The contact model
+        # evaluates them numerically (BaseContact.kin_fn), same arguments
+        # as force_fn.
+        self._kin_fn = cm.kin_fn
         self._force_fn = cm.force_fn
 
         self.nnodes = int(self.settings.get("nnodes"))

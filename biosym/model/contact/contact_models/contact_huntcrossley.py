@@ -1,7 +1,6 @@
 
 import jax.numpy as jnp
 import numpy as np
-from sympy import Matrix, lambdify, sqrt
 
 from biosym.model.contact.base_contact import BaseContact
 
@@ -57,8 +56,8 @@ class HuntCrossley(BaseContact):
     the center, as in OpenSim's HuntCrossleyForce. application_point="center"
     restores the old behaviour (force at the sphere center).
 
-    Parameters are hardcoded into the symbolic expression, so this law adds no
-    states and no constants to the optimization.
+    Parameters are hardcoded (plain floats in the force formula), so this law
+    adds no states and no constants to the optimization.
     """
 
     def __init__(self, pairs, stiffness, dissipation,
@@ -92,18 +91,19 @@ class HuntCrossley(BaseContact):
         return []
 
     # ------------------------------------------------------------------
-    # The Hunt-Crossley per-pair force formula.
+    # The Hunt-Crossley force formula, batched over pairs (pure JAX).
     # ------------------------------------------------------------------
     def _pair_force(self, pen):
-        """Symbolic (3, 1) contact force on the feature, from one penetration
-        dict. The reaction on `other` is added by process_eom."""
-        x = pen["depth"]
-        xdot = pen["normal_velocity"]
-        normal = pen["normal"]               # (3, 1) outward unit normal
-        vt = pen["tangential_velocity"]      # (3, 1) slip velocity
+        """(n_pairs, 3) contact force on each pair's feature, from the
+        penetration dict of arrays. The reaction on a real-body `other` is
+        added by BaseContact._contributions."""
+        x = pen["depth"]                     # (n,)   penetration depth
+        xdot = pen["normal_velocity"]        # (n,)   its rate
+        normal = pen["normal"]               # (n, 3) outward unit normal
+        vt = pen["tangential_velocity"]      # (n, 3) slip velocity
 
         # Smooth positive depth: ~x when penetrating, ~0 when clear.
-        x_pos = 0.5 * (sqrt(x ** 2 + self.eps_depth ** 2) + x)
+        x_pos = 0.5 * (jnp.sqrt(x ** 2 + self.eps_depth ** 2) + x)
 
         # Hertzian elastic term with Hunt-Crossley dissipation, plus a small
         # bias linear in raw (unsmoothed) depth so a nonzero gradient toward
@@ -113,21 +113,21 @@ class HuntCrossley(BaseContact):
         # (xdot very negative) can't flip f_n attractive -- unclamped, this is
         # a known Hunt-Crossley non-negativity issue that shows up as jitter.
         diss = 1 + 1.5 * self.c * xdot
-        diss_pos = 0.5 * (sqrt(diss ** 2 + self.eps_diss ** 2) + diss)
+        diss_pos = 0.5 * (jnp.sqrt(diss ** 2 + self.eps_diss ** 2) + diss)
         f_n = self.k * x_pos ** 1.5 * diss_pos + self.grad_bias * x
-        force_normal = f_n * normal
+        force_normal = f_n[:, None] * normal
 
         # Smoothed static/dynamic Coulomb blend + viscous friction.
-        v_s_sq = vt.dot(vt)
+        v_s_sq = jnp.sum(vt * vt, axis=1)
         blend = self.ud + 2 * (self.us - self.ud) / (1 + v_s_sq / self.v_t ** 2)
-        coulomb = blend * vt / sqrt(v_s_sq + self.v_t ** 2)
+        coulomb = blend[:, None] * vt / jnp.sqrt(v_s_sq + self.v_t ** 2)[:, None]
         viscous = self.uv * vt
-        force_friction = -f_n * (coulomb + viscous)
+        force_friction = -f_n[:, None] * (coulomb + viscous)
 
         return force_normal + force_friction
 
     # ------------------------------------------------------------------
-    # Symbolic assembly.
+    # Setup: model-dependent smoothing scales, then the static index arrays.
     # ------------------------------------------------------------------
     def process_eom(self, model, **kwargs):
         # eps_depth (m) and grad_bias (N/m) are smoothing constants, not
@@ -145,61 +145,12 @@ class HuntCrossley(BaseContact):
             self.eps_depth = 1e-3 * char_length
         if self.grad_bias is None:
             self.grad_bias = 1e-4 * body_weight / char_length
-        
+
+        # Geometry placement + static index arrays (numeric; nothing symbolic
+        # is built, so adding geometries does not grow the compiled code).
         self._build_geometries(model)
 
-        body_keys = list(model.rigid_bodies.keys())
-        force_exprs, pos_exprs, app_exprs = [], [], []
-        contrib_body_slot, contrib_fk_idx = [], []
-
-        def _add_contribution(force_expr, geometry, app_point):
-            force_exprs.append(force_expr)
-            pos_exprs.append(geometry.pos_expr)      # geometry reference point (plotting)
-            app_exprs.append(app_point)              # where the force acts (moments)
-            contrib_body_slot.append(self._body_index(geometry.parent_body))
-            contrib_fk_idx.append(body_keys.index(geometry.parent_body))
-
-        for feature, other in self.pairs:
-            pen = feature.penetration(other)
-            force_on_feature = self._pair_force(pen)
-            # Force and reaction share one application point (see
-            # BaseContact._application_point).
-            app_point = self._application_point(feature, pen)
-
-            _add_contribution(force_on_feature, feature, app_point)
-            # Newton's third law on a real-body `other` (a ground half-space
-            # has no force slot, so its reaction is dropped).
-            if other.parent_body != "ground_frame":
-                _add_contribution(-force_on_feature, other, app_point)
-
-        # One fused lambdify each (CSE across all contributions). Each row is
-        # one contribution's (x, y, z).
-        force_matrix = Matrix.vstack(*[f.T for f in force_exprs])
-        pos_matrix = Matrix.vstack(*[p.T for p in pos_exprs])
-        app_matrix = Matrix.vstack(*[a.T for a in app_exprs])
-        self.force_fn = lambdify(model._symbols, force_matrix, modules="jax", cse=True, docstring_limit=2)
-        self.pos_fn = lambdify(model._symbols, pos_matrix, modules="jax", cse=True, docstring_limit=2)
-        self.app_fn = lambdify(model._symbols, app_matrix, modules="jax", cse=True, docstring_limit=2)
-
-        self._contrib_body_slot = np.array(contrib_body_slot)
-        self._contrib_fk_idx = np.array(contrib_fk_idx)
-
-    # ------------------------------------------------------------------
-    # Numeric evaluation (pure JAX -- differentiated & jitted upstream).
-    # ------------------------------------------------------------------
-    def forward(self, states, constants, model):
-        s_flat = states.filter('model').flatten()
-        c_flat = constants.filter('model').flatten()
-        forces = self.force_fn(*s_flat, *c_flat)     # (n_contrib, 3)
-        app_points = self.app_fn(*s_flat, *c_flat)   # (n_contrib, 3) where each force acts
-
-        body_positions = model.run["FK"](states, constants)[self._contrib_fk_idx]
-        moment_arms = app_points - body_positions
-        moments = jnp.cross(moment_arms, forces)
-
-        body_forces = self._aggregate_to_bodies(forces, self._contrib_body_slot)
-        body_moments = self._aggregate_to_bodies(moments, self._contrib_body_slot)
-        return body_forces, body_moments
+    # forward(), force_fn/pos_fn/app_fn/kin_fn: see BaseContact.
 
     def reset(self):
         pass
