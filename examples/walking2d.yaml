@@ -1,9 +1,8 @@
 collocation:
-  name: walking2d_initial_guess
+  name: walking2d_tracking
   description: >
-    100-node half-cycle walking solution that tracks population-average
-    joint angles (excluding the ankle) to produce a well-conditioned
-    initial guess for further gait optimization.
+    100-node walking solution that tracks experimental joint angles, markers,
+    and ground reaction forces.
   settings:
     model: tests/models/gait2d_huntcrossley/gait2d_huntcrossley.yaml
     nnodes: 100
@@ -15,35 +14,53 @@ collocation:
         weight: 1
         adaptive_h: false
     output:
-      file: "~/.biosym/walking2d_initial_guess.pkl"
+      file: "~/.biosym/walking2d_tracking.pkl"
     tol: 5e-4
     acceptable_dual_inf_tol: 1e-3
     constr_viol_tol: 1e-4
-    max_iter: 4000
-    logging_interval: 20
-    enable_logging: true
+    max_iter: 2000
+
+  tracking_data:
+    trc_file: example_data/marker_data.trc
+    grf_file: example_data/grf_data.mot
+    ik_file: example_data/ik_data.mot
+    segment_gait_cycle: true # Set false to use the unsegmented trial.
+    gait_cycle: half # Choose half or full when segmentation is enabled.
+    grf_channel_right: ground_force_vy
+    grf_channel_left: 1_ground_force_vy
+    slope_deg: 0.0 # Set the ground slope in degrees.
+    marker_frame: global
+    grf_frame: global
+    ik_frame: global
+    treadmill_speed: 1.3
 
   objectives:
     - name: track_angles
       weight: 1
       args:
-        presegmented: true
-        presegmented_file: "example_data/gait_avg_joint_angles.mot"
         exclude:
           - pelvis_tx
           - pelvis_ty
+          - ankle_angle_r
+          - ankle_angle_l
 
     - name: effort_term
       weight: 1000
       args:
         exponent: 3
         speedweighting: true
-      
+
+    - name: track_markers
+      weight: 100
+      args:
+        markers: [CLAV, RKNE, RANK, LKNE, LANK]
+        2d: true
+
     - name: track_grf
       weight: 1
       args:
-        presegmented: true
-        presegmented_file: "example_data/gait_avg_grf.mot"
+        grfs: [ground_force_vx, ground_force_vy, 1_ground_force_vx, 1_ground_force_vy]
+        2d: true
 
   constraints:
     - name: dynamics

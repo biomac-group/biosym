@@ -35,6 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 import argparse
 import pytest
+import yaml
 
 def derivativetest(problem, x, eps=1e-5):
     """Test the derivative of the objective function.
@@ -141,15 +142,36 @@ def derivativetest(problem, x, eps=1e-5):
 
 
 @pytest.fixture
-def standing_problem():
+def standing_problem(tmp_path):
     """Fixture to create a standing problem for testing."""
-    return collocation.Collocation("tests/collocation/standing2d.yaml", force_rebuild=True)
+    problem = collocation.Collocation("tests/collocation/standing2d.yaml", force_rebuild=True)
+    problem.settings["settings"]["output"]["file"] = str(tmp_path / "standing2d.pkl")
+    return problem
+
+
+@pytest.fixture(scope="module")
+def walking_config(tmp_path_factory):
+    """Generate a compatible standing guess before any walking test runs."""
+    output_dir = tmp_path_factory.mktemp("collocation")
+    guess_file = output_dir / "standing2d_muscle.pkl"
+    standing = collocation.Collocation("tests/collocation/standing2d_muscle.yaml", force_rebuild=True)
+    standing.settings["settings"]["output"]["file"] = str(guess_file)
+    solution = standing.solve(visualize=False)
+    assert solution.info["status"] in [0, 1], "Muscle-driven standing solve did not converge"
+
+    with open("tests/collocation/walking2d.yaml") as file:
+        config = yaml.safe_load(file)
+    config["collocation"]["initial_guess"]["file"] = str(guess_file)
+    config["collocation"]["settings"]["output"]["file"] = str(output_dir / "walking2d.pkl")
+    config_file = output_dir / "walking2d.yaml"
+    config_file.write_text(yaml.safe_dump(config))
+    return config_file
 
 
 @pytest.fixture
-def walking_problem():
+def walking_problem(walking_config):
     """Fixture to create a walking problem for testing."""
-    return collocation.Collocation("tests/collocation/walking2d.yaml", force_rebuild=True)
+    return collocation.Collocation(str(walking_config), force_rebuild=True)
 
 
 def test_standing_problem_solve(standing_problem):

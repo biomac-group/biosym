@@ -31,6 +31,7 @@ jax.config.update("jax_compilation_cache_dir", _cachedir)
 jax.config.update("jax_persistent_cache_min_compile_time_secs", 1)
 jax.config.update('jax_enable_x64', True)
 import jax.numpy as jnp
+import numpy as np
 import yaml
 from collections import namedtuple
 
@@ -40,6 +41,7 @@ from biosym.ocp import utils
 from biosym.ocp.utils import process_collocation_settings, CyIpoptProblem
 from biosym.ocp.logging import IterationLogger
 from biosym.utils import states
+from biosym.utils.useful_functions import rotation_matrix_xyz
 from biosym.visualization import stickfigure
 
 
@@ -100,6 +102,7 @@ class Collocation:
         # where _conf_core can see it, alongside compile_eom.
         self.model.fused_contact = bool(
             self.settings.get("settings", {}).get("fused_contact", True))
+        self._configure_slope_aligned_frame()
 
         # Initialize objectives and constraints
         self.constraints = confun.Constraints(self.model, self.settings)
@@ -119,6 +122,31 @@ class Collocation:
             )
         
         self._solved = False
+
+    def _configure_slope_aligned_frame(self):
+        """Rotate model gravity into the tracking data's slope-aligned frame."""
+        tracking_config = self.settings.get("tracking_data")
+        if not tracking_config:
+            return
+
+        slope_deg = tracking_config.get("slope_deg")
+        if slope_deg is None:
+            slope_deg = tracking_config.get("slope")
+        slope_deg = 0.0 if slope_deg is None else float(slope_deg)
+
+        # Keep the source gravity so reusing a model cannot apply the rotation twice.
+        if not hasattr(self.model, "_biosym_global_gravity"):
+            self.model._biosym_global_gravity = np.asarray(
+                self.model.gravity, dtype=float
+            ).copy()
+
+        rotation = rotation_matrix_xyz(
+            [0.0, 0.0, -slope_deg], force_2d=True, degrees=True
+        )
+        gravity = rotation @ self.model._biosym_global_gravity
+        self.model.gravity = gravity
+        self.model.default_constants = self.model.default_constants.replace(g=gravity)
+        self.model.slope_deg = slope_deg
 
     def _process_yaml(self, yaml_data, **kwargs):
         """Process a YAML file to extract model and settings.
@@ -433,4 +461,3 @@ class Collocation:
             "Solution", ["states", "globals", "info", "objective_values", "constraint_values"]
         )
         return Solution(states_, globals_, info, objective_values, constraint_values)
-

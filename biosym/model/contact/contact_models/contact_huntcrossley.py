@@ -274,6 +274,7 @@ class HuntCrossley(BaseContact):
             c = states.constants if hasattr(states, "constants") else model.default_constants
             self._plot_states = s
             self._plot_constants = c
+            self._configure_plot_frame(kwargs.get("slope_deg"))
 
         # Pick one frame from the stored sequence.
         s = self._plot_states
@@ -282,9 +283,9 @@ class HuntCrossley(BaseContact):
 
         s_flat = s_frame.filter('model').flatten()
         c_flat = c.filter('model').flatten()
-        positions = np.asarray(self.pos_fn(*s_flat, *c_flat))
-        forces = np.asarray(self.force_fn(*s_flat, *c_flat))
-        body_positions = np.asarray(model.run["FK"](s_frame, c))[self._contrib_fk_idx]
+        positions = self._to_plot_frame(self.pos_fn(*s_flat, *c_flat))
+        forces = self._to_plot_frame(self.force_fn(*s_flat, *c_flat))
+        body_positions = self._to_plot_frame(np.asarray(model.run["FK"](s_frame, c))[self._contrib_fk_idx])
 
         if mode == "init":
             self._plot_markers, self._plot_force_lines = [], []
@@ -334,16 +335,7 @@ class HuntCrossley(BaseContact):
                     self._plot_cp_lines.append(cl)
                     self._cp_line_pairs.append((i, j))
 
-            # Static ground floor at y=0, spanning the current view.
-            if case == "2D":
-                ax.fill_between(ax.get_xlim(), min(ax.get_ylim()[0], -1), 0,
-                                 color="grey", alpha=0.3)
-            else:
-                x = np.linspace(*ax.get_xlim(), 10)
-                y = np.linspace(*ax.get_ylim(), 10)
-                X, Y = np.meshgrid(x, y)
-                Z = np.zeros(X.shape)
-                ax.plot_surface(X, Y, Z, color="grey", alpha=0.3)
+            self._plot_ground(ax, case, non_zero_axes)
 
             return self._plot_markers, self._plot_force_lines, self._plot_body_lines, self._plot_cp_lines
 

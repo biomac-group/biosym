@@ -169,6 +169,7 @@ class SpringDamper(BaseContact):
             c = states.constants if hasattr(states, "constants") else model.default_constants
             self._plot_states = s
             self._plot_constants = c
+            self._configure_plot_frame(kwargs.get("slope_deg"))
 
         # Pick one frame from the stored sequence.
         s = self._plot_states
@@ -177,8 +178,8 @@ class SpringDamper(BaseContact):
 
         s_flat = s_frame.filter('model').flatten()
         c_flat = c.filter('model').flatten()
-        positions = np.asarray(self.pos_fn(*s_flat, *c_flat))
-        forces = np.asarray(self.force_fn(*s_flat, *c_flat))
+        positions = self._to_plot_frame(self.pos_fn(*s_flat, *c_flat))
+        forces = self._to_plot_frame(self.force_fn(*s_flat, *c_flat))
 
         if mode == "init":
             self._plot_markers, self._plot_force_lines = [], []
@@ -197,6 +198,7 @@ class SpringDamper(BaseContact):
                                     [positions[i, 2], tip[2]], c="darkgreen")
                 self._plot_markers.append(m)
                 self._plot_force_lines.append(fl)
+            self._plot_ground(ax, case, non_zero_axes)
             return self._plot_markers, self._plot_force_lines
 
         if mode == "update":

@@ -227,6 +227,8 @@ sphinx_gallery_conf = {
     "backreferences_dir": "modules/generated/backreferences",
     "doc_module": gallery_doc_module,
     "filename_pattern": re.escape(os.sep),
+    # Keep the command-line solver runner separate from the narrative tutorial.
+    "ignore_pattern": r"(?:__init__|script_walking)\.py$",
     "plot_gallery": not USE_COMMITTED_GALLERY,
     "remove_config_comments": True,
     "show_memory": True,
