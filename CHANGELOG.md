@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Added ``scripts/benchmark_omp_gait2d.py`` to compare standing and walking gait2d IPOPT solve times, iteration counts, and time per iteration with the default OpenMP setting and ``OMP_NUM_THREADS=1``.
 
+* Integrated the `FossilGaitSim` branch: four passive-torque types (damping, range-limit spring, in-range spring, double-exponential stiffness), hip-height / horizontal-spacing / no-slip / `contact_share` constraints, positive-work objective, opt-in acceleration and cost normalisation by limb length, `effort_term` weighting options (`volumeweighted`, `equal`, `strength`, `custom`), contact forces applied at the contact point (`application_point`), and the new `biosym.results` package (metrics, plots, writers, tracking) which replaces `biosym.utils.reporting`.
+* `biosym.visualization.stickfigure` and `opensim_viewer` moved to `biosym.results`; imports in examples, tests and docs updated.
+* `additional_parameters.joints` accepts both the global `jointK2`/`jointD`/`exclude` defaults and per-joint passive overrides (`damping`, `spring_stiffness`, ...). The speed constraint accepts `speed_coordinate` as an alias of `coordinate`.
+
+### Changed
+
+* Contact: ground contact is evaluated by the array-based pipeline (batched `_pair_force`, numeric `BodyKinematics`); the fused RNEA contact path (`kinematics_spec` / `forward_from_kinematics`) now reuses it through `_contributions_from_geometry`. The Hertz coefficient of `HuntCrossley` stays per pair (scales with sqrt(radius)). `BodyKinematics` now applies rotated joint frames (`body_orientation`) and driven joints (CustomJoint secondary axes), so it agrees with the model's forward kinematics on 3D OpenSim models.
+* Actuators: `optimal_force` is folded into the control bounds by the actuator parser; the actuator-side `optimal_force` factor stays at 1.0 so it is not applied twice.
+
 ### Fixed
 
 * Integrated develop dynamics and solver updates with shared tracking data. GRF tracking now derives contact forces from optimization states while preserving selected channel order.

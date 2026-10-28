@@ -288,8 +288,8 @@ class BiosymModel:
             "PinJoint":       pin_joint.PinJoint,
             "PlanarJoint":    planar_joint.PlanarJoint,
             "WeldJoint":      weld_joint.WeldJoint,
-            #"CustomJoint":    custom_joint.CustomJoint,
-            #"UniversalJoint": universal_joint.UniversalJoint,
+            "CustomJoint":    custom_joint.CustomJoint,
+            "UniversalJoint": universal_joint.UniversalJoint,
             # NOTE: register any newly implemented joint type here.
             }
 

@@ -87,6 +87,34 @@ def test_fk_matches_opensim_at_random_poses(case, seed):
     _assert_matches(model, path, q, f"a random pose (seed {seed}) [{config}]")
 
 
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_body_kinematics_matches_fk(case, seed):
+    """The contact model's own kinematics (BodyKinematics) must place every body
+    where the model's FK does -- including bodies below driven joints (a
+    CustomJoint's secondary axes), which own no coordinate of their own."""
+    import jax.numpy as jnp
+    from biosym.model.contact.body_kinematics import BodyKinematics
+
+    config, model, _ = case
+    rng = np.random.default_rng(seed)
+    q = rng.uniform(-1.0, 1.0, model.coordinates.n)
+    for i, name in enumerate(model.coordinates.names):
+        if name.endswith(("_slide", "_tx", "_ty", "_tz")):
+            q[i] = rng.uniform(-0.2, 0.2)
+
+    state = model.default_states.replace(q=q)
+    constants = model.default_constants
+    flat = np.asarray(model.run["FK"](state, constants)).reshape(-1, 3)
+    expected = dict(zip(model.fk_body_names, flat))
+
+    kin = BodyKinematics(model)
+    _, p = kin.poses(jnp.asarray(q), jnp.asarray(constants.filter("model").to_array()))
+    p = np.asarray(p)
+    for name in kin.body_names:
+        err = np.linalg.norm(p[kin.index(name)] - expected[name])
+        assert err < TOL, f"[{config}] '{name}': BodyKinematics differs from FK by {err:.2e} m"
+
+
 def test_welded_body_is_placed_correctly(tmp_path_factory):
     """The zero-DOF branch of the frame builder is separate code, and a weld hanging
     off a rotated frame is exactly where a dropped orientation hides."""

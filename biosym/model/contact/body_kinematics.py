@@ -26,9 +26,23 @@ Conventions (identical to BiosymModel._create_sympy_model)
 import jax.numpy as jnp
 import numpy as np
 
+from biosym.utils import useful_functions as uf
+
 
 def _skew(a):
     return np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+
+
+def _coordinate_value(q, qi, poly):
+    """A joint's value: its own coordinate, or the polynomial (ascending
+    coefficients) of its driver's coordinate when `poly` is given."""
+    if poly is None:
+        return q[qi]
+    x = q[qi] if qi >= 0 else 0.0
+    value = poly[-1]
+    for c in poly[-2::-1]:
+        value = value * x + c
+    return value
 
 
 class BodyKinematics:
@@ -77,18 +91,38 @@ class BodyKinematics:
             b = bodies[i]
             slides, hinges = [], []
             for j in b.get("joints", []):
-                qi = q_names.index(f"q_{j['name']}")
+                # A driven joint owns no coordinate: its value is a polynomial in
+                # its driver's coordinate (a CustomJoint's secondary axes, e.g. the
+                # walker knee's translations); a locked one has no driver and is
+                # the constant poly[0]. Same convention as utils/aba.py.
+                driven = j.get("driven_by")
+                if driven:
+                    poly = np.asarray(
+                        driven.get("poly", [driven["offset"], driven["scale"]]), dtype=float)
+                    qi = (-1 if driven["coordinate"] is None
+                          else q_names.index(f"q_{driven['coordinate']}"))
+                else:
+                    poly = None
+                    qi = q_names.index(f"q_{j['name']}")
                 axis = np.asarray(j["axis"], dtype=float)
                 if j["type"] == "slide":
-                    slides.append((qi, axis))                       # not normalised (model.py)
+                    slides.append((qi, axis, poly))                 # not normalised (model.py)
                 elif j["type"] == "hinge":
                     n = np.linalg.norm(axis)
                     if not np.isfinite(n) or n <= 0:
                         raise ValueError(f"Hinge '{j['name']}' has a zero axis.")
                     K = _skew(axis / n)
-                    hinges.append((qi, K, K @ K))
+                    hinges.append((qi, K, K @ K, poly))
             parent = slot[names.index(b["parent"])] if b["parent"] in names else -1
+            # Fixed rotation of this body's joint frame relative to its parent
+            # (OpenSim's parent PhysicalOffsetFrame orientation, kept by the parser
+            # in body["body_orientation"]). Joint axes and slide directions live in
+            # this frame; the positional offset stays in the parent frame. Same
+            # treatment as BiosymModel._create_sympy_model's joint frame.
+            joint_rotation = uf.rotation_matrix_xyz(
+                np.asarray(b.get("body_orientation") or (0.0, 0.0, 0.0), dtype=float))
             self._spec.append({
+                "joint_rotation": joint_rotation,
                 "parent": parent,
                 "offset_idx": np.arange(off0 + 3 * i, off0 + 3 * i + 3),
                 "slides": slides,
@@ -121,11 +155,11 @@ class BodyKinematics:
         R, p = [], []
         for s in self._spec:
             off = consts[s["offset_idx"]]
-            for qi, axis in s["slides"]:
-                off = off + axis * q[qi]
-            Rl = eye
-            for qi, K, K2 in s["hinges"]:
-                th = q[qi]
+            for qi, axis, poly in s["slides"]:
+                off = off + s["joint_rotation"] @ (axis * _coordinate_value(q, qi, poly))
+            Rl = jnp.asarray(s["joint_rotation"], dtype=q.dtype)
+            for qi, K, K2, poly in s["hinges"]:
+                th = _coordinate_value(q, qi, poly)
                 # Rodrigues: rotation by +th about the (unit) axis, child -> parent
                 Rl = Rl @ (eye + jnp.sin(th) * K + (1.0 - jnp.cos(th)) * K2)
             if s["parent"] < 0:
