@@ -28,6 +28,7 @@ and row orders, so no caller has to change:
   pos_fn(*s_flat, *c_flat)   -> (n_contrib, 3) its geometry reference point
   app_fn(*s_flat, *c_flat)   -> (n_contrib, 3) the point the force acts at
   kin_fn(*s_flat, *c_flat)   -> (n_pairs, 6)   [tangential velocity | normal]
+  depth_fn(*s_flat, *c_flat) -> (n_pairs,)     penetration depth (+ = penetrating)
 s_flat / c_flat are states.filter('model').flatten() and
 constants.filter('model').flatten(), i.e. the model._symbols order.
 Contributions are ordered pair by pair: the pair's feature, then its `other`
@@ -295,9 +296,11 @@ class BaseContact(ABC):
         q = x[: self._nq]
         qd = x[self._nq : self._nq + self._nqd]
         consts = x[self._n_state_syms :]
-        if which == "kin":
+        if which in ("kin", "depth"):
             pos, vel, nrm, _ = self._geometry_kinematics(q, qd, consts)
             pen = self._pair_penetration(pos, vel, nrm)
+            if which == "depth":
+                return pen["depth"]
             return jnp.concatenate([pen["tangential_velocity"], pen["normal"]], axis=1)
         F, A, P, _, _ = self._contributions(q, qd, consts)
         return {"force": F, "app": A, "pos": P}[which]
@@ -336,6 +339,30 @@ class BaseContact(ABC):
     def kin_fn(self, *args):
         """(n_pairs, 6) per pair: [tangential (slip) velocity | contact normal]."""
         return self._flat_call("kin", args)
+
+    def depth_fn(self, *args):
+        """(n_pairs,) penetration depth of each pair (positive when
+        penetrating, negative = gap), from geometry alone."""
+        return self._flat_call("depth", args)
+
+    def static_normal_force(self, depth):
+        """
+        Normal force (N) of this force law at rest, for given penetration
+        depth(s): zero normal and tangential velocity. Used to translate a
+        force threshold into the equivalent depth threshold for static
+        problems (contact_share, mode "touch"). Shape follows `depth`, (n,).
+        """
+        d = jnp.atleast_1d(jnp.asarray(depth, dtype=float))
+        n = d.shape[0]
+        e = jnp.zeros((n, 3)).at[:, 1].set(1.0)       # any unit normal; magnitude is direction-free
+        pen = {
+            "depth": d,
+            "normal_velocity": jnp.zeros(n),
+            "tangential_velocity": jnp.zeros((n, 3)),
+            "normal": e,
+            "contact_point": jnp.zeros((n, 3)),
+        }
+        return self._pair_force(pen)[:, 1]
 
     # Per-geometry evaluation, used by BaseGeometry.get_position/get_velocity.
     def geometry_positions_velocities(self, states, constants):
