@@ -15,6 +15,30 @@ from abc import ABC, abstractmethod
 import jax
 import jax.numpy as jnp
 import numpy as np
+import sympy
+
+
+def sqrt(x):
+    """Square root that works on both SymPy expressions and JAX values.
+
+    A force law's `_pair_force` is evaluated twice over: symbolically, when
+    `process_eom` lambdifies it, and numerically, when `forward_from_kinematics`
+    runs it on values coming out of the RNEA recursion. The formulas are
+    otherwise backend-agnostic already -- `.dot()`, arithmetic and broadcasting
+    all behave the same on a `sympy.Matrix` and a `jnp` array -- so this one
+    dispatch is what lets both paths share a single implementation of the
+    physics rather than keeping two copies in step by hand.
+
+    That matters more than it looks: a second, hand-written copy of a force law
+    that silently drifts from the first is exactly the failure mode this
+    codebase has paid for repeatedly.
+    """
+    # Dispatch on SymPy rather than on JAX: "is this a sympy object" is a stable
+    # question, whereas the set of things JAX accepts (arrays, tracers, numpy
+    # scalars, plain floats) is open-ended and would need revisiting.
+    if isinstance(x, sympy.Basic):
+        return sympy.sqrt(x)
+    return jnp.sqrt(x)
 
 
 class BaseContact(ABC):
@@ -225,6 +249,135 @@ class BaseContact(ABC):
             symbolic loads _create_eom baked into the EOM. The tuple is
             differentiated as a pytree by jax.jacobian.
         """
+
+    # ------------------------------------------------------------------
+    # Numeric evaluation from a caller's forward kinematics.
+    # ------------------------------------------------------------------
+    def kinematics_spec(self, model, body_order):
+        """Static description of what forward_from_kinematics needs, built once.
+
+        Resolves, per contact pair, which body the feature rides on, its offset
+        and radius in that body's frame, and the ground plane's point and
+        normal. Nothing here depends on q, so it is plain Python/NumPy and is
+        computed at build time.
+
+        Parameters
+        ----------
+        body_order : sequence of str
+            Body names in *the caller's* indexing, i.e. the order its
+            `rotations`/`positions`/`velocities` arrive in.
+
+            Required, with no default, because the obvious default is wrong:
+            `model.rigid_bodies` is depth-first per limb while RNEA's
+            `body_specs` is ordered parents-before-children, so for gait2d they
+            are ['pelvis', 'femur_r', 'tibia_r', 'foot_r', ...] against
+            ['pelvis', 'femur_r', 'femur_l', 'tibia_r', ...]. Assuming they
+            agree silently reads one body's kinematics for another -- which
+            produces a plausible small error (0.1 N m in 734) rather than an
+            obvious failure.
+        """
+        from biosym.utils import useful_functions as uf
+
+        body_keys = list(body_order)
+        features, surfaces = [], []
+        for feature, other in self.pairs:
+            if other.parent_body != "ground_frame":
+                raise NotImplementedError(
+                    f"forward_from_kinematics handles ground-fixed surfaces only, but "
+                    f"'{other.name}' rides on body '{other.parent_body}'. A moving "
+                    "surface (a treadmill belt, a tilting platform) needs its own "
+                    "kinematics passed in; use the symbolic forward() path for it."
+                )
+            features.append(feature)
+            surfaces.append(other)
+
+        plane = surfaces[0]
+        # A ground-fixed half-space has constant position and normal, so they are
+        # built here the same way ContactHalfSpace.build_kinematics does
+        # (OpenSim: outward normal is local -X, rotated by `orientation`) rather
+        # than by evaluating its lambdified symbolic expressions.
+        normal = uf.rotation_matrix_xyz(plane.orientation) @ np.array([-1.0, 0.0, 0.0])
+
+        return {
+            "feature_body": np.array([body_keys.index(f.parent_body) for f in features], dtype=int),
+            "feature_slot": np.array([self._body_index(f.parent_body) for f in features], dtype=int),
+            "offset": np.array([f.pos for f in features], dtype=float),
+            "radius": np.array([float(getattr(f, "radius", 0.0)) for f in features], dtype=float),
+            "plane_pos": np.array(plane.pos, dtype=float),
+            "plane_normal": np.asarray(normal, dtype=float),
+            "features": features,
+        }
+
+    def forward_from_kinematics(self, spec, rotations, positions, velocities):
+        """Contact forces from forward kinematics the caller already computed.
+
+        The symbolic `forward()` above gets each contact point's position and
+        velocity from a lambdified SymPy expression that re-derives that point's
+        entire forward kinematics. Any caller running a kinematic recursion --
+        RNEA, ABA -- has already computed exactly that, per body, and can hand it
+        over instead:
+
+            pos = p_body + R.T @ r
+            vel = R.T @ (v_O + omega x r)
+
+        which is the same quantity as a handful of array operations rather than
+        an unrolled scalar expression graph. On a 3D model that is the difference
+        between a Jacobian that takes minutes to compile and one that takes
+        seconds (EXPERIMENTS.md 3.4).
+
+        Parameters
+        ----------
+        spec : dict
+            From kinematics_spec(), built once at registration time.
+        rotations, positions, velocities : sequences indexed by body
+            R(body <- ground); the body origin in ground; and the body-frame
+            spatial velocity [omega; v_O] as a (6, 1) column -- i.e. exactly what
+            RNEA's first pass carries.
+
+        Returns
+        -------
+        (jax.Array, jax.Array)
+            Forces and moments per body in get_bodies() order, in the ground
+            frame with moments taken about each body's origin -- the same
+            convention forward() returns.
+        """
+        plane_pos = jnp.asarray(spec["plane_pos"])
+        plane_normal = jnp.asarray(spec["plane_normal"])
+
+        forces, moments = [], []
+        for i, feature in enumerate(spec["features"]):
+            body = int(spec["feature_body"][i])
+            rotation = rotations[body]
+            body_pos = positions[body]
+            offset = jnp.asarray(spec["offset"][i])
+
+            omega = velocities[body][0:3, 0]
+            v_origin = velocities[body][3:6, 0]
+
+            point_pos = body_pos + rotation.T @ offset
+            point_vel = rotation.T @ (v_origin + jnp.cross(omega, offset))
+
+            # The same decomposition BaseGeometry._penetration_against_plane and
+            # _penetration_decompose perform symbolically. The plane is
+            # ground-fixed, so its own velocity is zero.
+            gap = jnp.dot(point_pos - plane_pos, plane_normal)
+            depth = spec["radius"][i] - gap
+            normal_speed = jnp.dot(point_vel, plane_normal)
+            pen = {
+                "depth": depth,
+                "normal_velocity": -normal_speed,
+                "normal": plane_normal,
+                "tangential_velocity": point_vel - normal_speed * plane_normal,
+            }
+
+            force = self._pair_force(pen, feature)
+            forces.append(force)
+            moments.append(jnp.cross(point_pos - body_pos, force))
+
+        force_stack = jnp.stack(forces)
+        moment_stack = jnp.stack(moments)
+        return (self._aggregate_to_bodies(force_stack, spec["feature_slot"]),
+                self._aggregate_to_bodies(moment_stack, spec["feature_slot"]))
 
     @abstractmethod
     def reset(self):

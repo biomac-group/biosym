@@ -7,6 +7,10 @@ from biosym.ocp.utils.vectorize import (
 from biosym.ocp.utils.settings import process_collocation_settings
 from biosym.ocp.utils.initial_guess import make_initial_guess
 from biosym.ocp.utils.problem import CyIpoptProblem
+from biosym.ocp.utils.linear_solver import (
+    configure_linear_solver,
+    find_hsl_library,
+)
 
 __all__ = [
     "x_to_states_dict",
@@ -16,4 +20,6 @@ __all__ = [
     "process_collocation_settings",
     "make_initial_guess",
     "CyIpoptProblem",
+    "configure_linear_solver",
+    "find_hsl_library",
 ]

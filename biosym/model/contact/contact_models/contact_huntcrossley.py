@@ -1,9 +1,34 @@
 
 import jax.numpy as jnp
 import numpy as np
-from sympy import Matrix, lambdify, sqrt
+from sympy import Matrix, lambdify
 
-from biosym.model.contact.base_contact import BaseContact
+from biosym.model.contact.base_contact import BaseContact, sqrt
+
+
+def hertz_coefficient(plane_strain_modulus, radius):
+    """Simbody's Hertz coefficient C (N/m^1.5) for a sphere on a half-space.
+
+        k = 0.5 * E*^(2/3)
+        C = (4/3) * k * sqrt(R * k)   ==   0.4714 * E* * sqrt(R)
+
+    E* is the plane-strain modulus in N/m^2 -- what OpenSim stores in a
+    HuntCrossleyForce's / SmoothSphereHalfSpaceForce's `stiffness` field, and
+    therefore what this class receives. It is *not* the coefficient of x^1.5:
+    for Falisse et al. 2022's E* = 1e6 with R = 0.032 m the two differ by 11.9x
+    (1.0e6 against 8.43e4). The closed form above reproduces the
+    `C_hertz = 8.432740e+04 N/m^1.5 (R=0.032 m, S=1000000.0)` that
+    BioMAC-Sim-Toolbox's own generated contact code carries.
+
+    To go the other way -- to keep a coefficient C that was calibrated directly,
+    rather than adopting a physical modulus -- invert it:
+
+        E* = C / (0.4714 * sqrt(R))
+
+    so a model tuned to C = 3e5 at R = 0.032 m wants E* = 3.56e6.
+    """
+    stiffness_term = 0.5 * plane_strain_modulus ** (2.0 / 3.0)
+    return (4.0 / 3.0) * stiffness_term * (radius * stiffness_term) ** 0.5
 
 
 class HuntCrossley(BaseContact):
@@ -17,12 +42,18 @@ class HuntCrossley(BaseContact):
     This force is only applied to point contacts. 
     Other contacts, such as those involving triangle meshes, are ignored.
 
+    **Spheres only.** The Hertz coefficient below carries a sqrt(radius), so a
+    radius-0 geometry produces no force at all; the constructor rejects one
+    rather than letting it pass silently. Use `springdamper` for point contact.
+
     Normal force (Hertzian elastic + Hunt-Crossley dissipation):
-        f_n = k * x_+^(3/2) * diss_+ + grad_bias * x
+        f_n = C * x_+^(3/2) * diss_+ + grad_bias * x
+        C    = 0.4714 * E* * sqrt(R)          (see hertz_coefficient)
         diss = 1 + (3/2) * c * xdot
-    x is penetration depth, xdot its rate, k the stiffness (used as-is: the
-    OpenSim value is already a physical k, NOT body-weight scaled), c the
-    dissipation. x_+ is a smoothed positive part of x so the law switches
+    x is penetration depth, xdot its rate, c the dissipation, and E* the
+    plane-strain modulus in N/m^2 that OpenSim stores in `stiffness` -- which is
+    NOT the coefficient of x^1.5 and differs from it by ~12x at Falisse's
+    parameters. x_+ is a smoothed positive part of x so the law switches
     on/off differentiably. diss_+ is likewise a smoothed positive part of the
     dissipation factor: raw Hunt-Crossley lets diss go negative during fast
     separation (xdot very negative), which flips f_n attractive/negative right
@@ -42,13 +73,14 @@ class HuntCrossley(BaseContact):
     vt / sqrt(|vt|^2 + v_t^2) for differentiability.
 
     Parameters map directly onto the OSIM HuntCrossleyForce_ContactParameters
-    (stiffness, dissipation, static/dynamic/viscous_friction, transition_velocity).
-    The values in gait2d_ground_contact_huntcrossley.xml match the
-    SmoothSphereHalfSpaceForce parameters of Falisse et al. 2022's OpenSim
-    model (PLoS ONE 17(1):e0256311, per
-    Subjects/Falisse_et_al_2022/Falisse_et_al_2022.osim in
+    (stiffness, dissipation, static/dynamic/viscous_friction, transition_velocity)
+    and are consumed in OpenSim's units, `stiffness` included -- so an .osim's
+    values can be used unchanged. The values in
+    gait2d_ground_contact_huntcrossley.xml match the SmoothSphereHalfSpaceForce
+    parameters of Falisse et al. 2022's OpenSim model (PLoS ONE 17(1):e0256311,
+    per Subjects/Falisse_et_al_2022/Falisse_et_al_2022.osim in
     github.com/KULeuvenNeuromechanics/PredSim), the contact formulation
-    Afschrift et al. 2025 builds on.
+    Afschrift et al. 2025 builds on, whose sphere radius is 0.032 m.
 
     Parameters are hardcoded into the symbolic expression, so this law adds no
     states and no constants to the optimization.
@@ -59,7 +91,11 @@ class HuntCrossley(BaseContact):
                  transition_velocity=0.01, eps_depth=1e-4, eps_diss=5e-2,
                  grad_bias=1e-1, **kwargs):
         super().__init__(pairs, **kwargs)
-        self.k = float(stiffness)
+        # The plane-strain modulus E* (N/m^2), as OpenSim stores it. The
+        # per-sphere Hertz coefficient is derived from it below; see
+        # hertz_coefficient().
+        self.plane_strain_modulus = float(stiffness)
+        self._require_radii()
         self.c = float(dissipation)
         self.us = float(static_friction)
         self.ud = float(dynamic_friction)
@@ -68,6 +104,45 @@ class HuntCrossley(BaseContact):
         self.eps_depth = float(eps_depth)
         self.eps_diss = float(eps_diss)
         self.grad_bias = float(grad_bias)
+
+    def _require_radii(self):
+        """Reject any feature geometry without a positive radius.
+
+        This is not a policy choice, it is the law's own algebra. The Hertz
+        coefficient is C = 0.4714 * E* * sqrt(R), so a radius-zero feature -- a
+        ContactPoint -- gives C = 0 and produces **no force at all**. Before this
+        check the radius simply never entered the formula, so a Hunt-Crossley
+        "contact point" appeared to work while silently consuming a plane-strain
+        modulus as though it were a coefficient of x^1.5.
+        """
+        offenders = []
+        for feature, _other in self.pairs:
+            radius = float(getattr(feature, "radius", 0.0) or 0.0)
+            if radius <= 0.0:
+                offenders.append((feature.name, type(feature).__name__))
+        if offenders:
+            listed = ", ".join(f"'{name}' ({kind})" for name, kind in offenders[:6])
+            more = "" if len(offenders) <= 6 else f" (and {len(offenders) - 6} more)"
+            raise ValueError(
+                f"HuntCrossley needs a sphere radius, but {len(offenders)} of its "
+                f"geometries have none: {listed}{more}.\n"
+                "Its Hertz coefficient is C = 0.4714 * E* * sqrt(R), so R = 0 gives "
+                "C = 0 -- under this law a contact point produces no force at all.\n"
+                'Fix by giving each feature a radius, e.g. <geometry '
+                'type="ContactSphere" name="heel_r" body="calcn_r" pos="..." '
+                'radius="0.032">, or by using the "springdamper" force law, which is '
+                "defined for points.\n"
+                "Note the `stiffness` attribute is the plane-strain modulus E* in "
+                "N/m^2 (OpenSim's field), not the coefficient of x^1.5. If your value "
+                "was calibrated as a coefficient C, convert it with "
+                "E* = C / (0.4714 * sqrt(R))."
+            )
+
+    def _coefficient(self, feature):
+        """This sphere's Hertz coefficient. Per-geometry, since C scales with
+        sqrt(R) and a model may mix radii (Falisse's foot uses one radius, but
+        nothing requires that)."""
+        return hertz_coefficient(self.plane_strain_modulus, float(feature.radius))
 
     # ------------------------------------------------------------------
     # States / constants: all parameters hardcoded.
@@ -87,9 +162,17 @@ class HuntCrossley(BaseContact):
     # ------------------------------------------------------------------
     # The Hunt-Crossley per-pair force formula.
     # ------------------------------------------------------------------
-    def _pair_force(self, pen):
-        """Symbolic (3, 1) contact force on the feature, from one penetration
-        dict. The reaction on `other` is added by process_eom."""
+    def _pair_force(self, pen, feature):
+        """Contact force on `feature`, from one penetration dict.
+
+        Evaluated on SymPy expressions by process_eom (giving a (3, 1) Matrix)
+        and on JAX values by BaseContact.forward_from_kinematics (giving a (3,)
+        array) -- one implementation, two backends, which is why `sqrt` is the
+        dispatching one from base_contact. The reaction on `other` is added by
+        process_eom.
+
+        `feature` supplies the radius the Hertz coefficient depends on.
+        """
         x = pen["depth"]
         xdot = pen["normal_velocity"]
         normal = pen["normal"]               # (3, 1) outward unit normal
@@ -107,7 +190,7 @@ class HuntCrossley(BaseContact):
         # a known Hunt-Crossley non-negativity issue that shows up as jitter.
         diss = 1 + 1.5 * self.c * xdot
         diss_pos = 0.5 * (sqrt(diss ** 2 + self.eps_diss ** 2) + diss)
-        f_n = self.k * x_pos ** 1.5 * diss_pos + self.grad_bias * x
+        f_n = self._coefficient(feature) * x_pos ** 1.5 * diss_pos + self.grad_bias * x
         force_normal = f_n * normal
 
         # Smoothed static/dynamic Coulomb blend + viscous friction.
@@ -137,7 +220,7 @@ class HuntCrossley(BaseContact):
 
         for feature, other in self.pairs:
             pen = feature.penetration(other)
-            force_on_feature = self._pair_force(pen)
+            force_on_feature = self._pair_force(pen, feature)
 
             _add_contribution(force_on_feature, feature)
             # Newton's third law on a real-body `other` (a ground half-space

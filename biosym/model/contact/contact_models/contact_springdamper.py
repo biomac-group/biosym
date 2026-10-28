@@ -1,9 +1,9 @@
 
 import jax.numpy as jnp
 import numpy as np
-from sympy import Matrix, lambdify, sqrt
+from sympy import Matrix, lambdify
 
-from biosym.model.contact.base_contact import BaseContact
+from biosym.model.contact.base_contact import BaseContact, sqrt
 
 
 class SpringDamper(BaseContact):
@@ -22,8 +22,13 @@ class SpringDamper(BaseContact):
     Stiffness is body-weight scaled (k_eff = k * body_weight, with body_weight
     in Newtons i.e. mass * g) at process_eom time, matching the legacy code --
     the yaml k values are dimensionless multipliers, not physical stiffnesses.
-    (Unlike HuntCrossley, whose OpenSim stiffness is already physical and is
-    used as-is.)
+    (Unlike HuntCrossley, whose `stiffness` is OpenSim's plane-strain modulus E*
+    and whose actual coefficient is derived from it and the sphere radius.)
+
+    Defined for points as well as spheres: unlike Hunt-Crossley, this law's
+    coefficient does not vanish with radius, so a radius-0 ContactPoint is
+    meaningful here. It is the law to reach for when a model has no sphere
+    geometry.
 
     Parameters are hardcoded into the symbolic expression, so this law adds no
     states and no constants to the optimization.
@@ -57,9 +62,18 @@ class SpringDamper(BaseContact):
     # ------------------------------------------------------------------
     # The spring-damper per-pair force formula.
     # ------------------------------------------------------------------
-    def _pair_force(self, pen):
-        """Symbolic (3, 1) contact force on the feature, from one penetration
-        dict. The reaction on `other` is added by process_eom."""
+    def _pair_force(self, pen, feature=None):
+        """Contact force on the feature, from one penetration dict.
+
+        Evaluated on SymPy expressions by process_eom (giving a (3, 1) Matrix)
+        and on JAX values by BaseContact.forward_from_kinematics (giving a (3,)
+        array) -- hence the dispatching `sqrt` from base_contact.
+
+        `feature` is accepted and ignored: this law's stiffness is a
+        body-weight-scaled constant with no dependence on the geometry, unlike
+        Hunt-Crossley, whose Hertz coefficient scales with sqrt(radius). Both
+        laws take the same signature so callers need not know which they hold.
+        """
         x = pen["depth"]
         xdot = pen["normal_velocity"]
         normal = pen["normal"]
@@ -105,7 +119,7 @@ class SpringDamper(BaseContact):
 
         for feature, other in self.pairs:
             pen = feature.penetration(other)
-            force_on_feature = self._pair_force(pen)
+            force_on_feature = self._pair_force(pen, feature)
 
             _add_contribution(force_on_feature, feature)
             if other.parent_body != "ground_frame":

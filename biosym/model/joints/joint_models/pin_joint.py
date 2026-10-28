@@ -34,13 +34,23 @@ class PinJoint(BaseJoint):
         flat_joint = {
             "name": self.coords[0].get("name"),
             "type": "hinge", # The joint type is translated to "hinge" for compatibility with MuJoCo's joint definitions
-            "axis": self.coords[0].get("axis", [0.0, 0.0, 1.0]), # Default to Z-axis if not specified
+            # An OpenSim PinJoint is by definition a rotation about the common
+            # z-axis of its two joint frames -- there is no per-joint axis to read,
+            # and the parsed coordinate dict has no "axis" key. The axis is a
+            # joint-frame quantity, so it is only correct once the frame's own
+            # orientation is applied (see model._oriented_frame and aba's
+            # `fixed_rotation`); before that was in place, this looked like a wrong
+            # axis rather than a wrong frame.
+            "axis": [0.0, 0.0, 1.0],
             "range": self.coords[0].get("range", [-3.14, 3.14]),
             "parent": joint.get("parent"),
             "child": joint.get("child"),
             "damping": self.coords[0].get("damping", 0.0),
             "stiffness": self.coords[0].get("stiffness", 0.0),
-            "armature": self.coords[0].get("armature", 0.0) # Armature is typically not used for OpenSim joints, set to zero
+            "armature": self.coords[0].get("armature", 0.0), # Armature is typically not used for OpenSim joints, set to zero
+            # Set when a CoordinateCouplerConstraint drives this coordinate from
+            # another one: the joint still moves, but is not a degree of freedom.
+            "driven_by": self.coords[0].get("driven_by"),
             }
         
         self.flat_joints.append(flat_joint)

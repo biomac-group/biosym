@@ -84,6 +84,11 @@ class CyIpoptProblem:
         self.ub, self.lb = upper_bound, lower_bound
         self.globals_ = globals_
         self._init_jac = False
+        # Sparsity-detection sampling. The seed is fixed so the discovered pattern
+        # -- and therefore the compiled Jacobian that closes over it -- is
+        # reproducible across runs and restarts; see jacobianstructure.
+        self.jacstruct_seed = 0
+        self.jacstruct_patience = 20
         self.jacobianstructure()
         # Store current x for iteration callback access
         self._current_x = None
@@ -210,6 +215,14 @@ class CyIpoptProblem:
         - Uses multiple random evaluations to capture all possible non-zeros
         - Caches the structure to avoid repeated computation
         - Reports sparsity statistics for optimization insights
+
+        The sampling is *seeded*, and deliberately so. `_compiled_jacobian` below
+        closes over the discovered indices, so the pattern is part of that
+        function's identity: a pattern that differs run to run produces different
+        HLO, misses JAX's persistent compilation cache
+        (`jax_compilation_cache_dir`, configured in collocation.py) and recompiles
+        the most expensive function in the problem every single time. Seeding is
+        what lets that cache do its job.
         """
         if self._init_jac:
             return self.jacstruct
@@ -218,39 +231,104 @@ class CyIpoptProblem:
             x, globals_ = x_to_states_dict(x, self.template, self.globals_)
             return self.cons.jacobian(x, globals_)
 
+        n_nonfinite_samples = 0
+        nonfinite_entries = np.zeros(0, dtype=bool)
+
+        def accumulate(target, sample):
+            """|sample| added to `target`, with non-finite entries recorded.
+
+            A NaN must not simply propagate into `found`: `found + nan` is NaN
+            forever after, `np.nonzero` counts NaN as a nonzero, and the entry is
+            declared structural on the strength of a derivative that does not
+            exist. That is how 65,719 phantom entries entered the muscle-driven
+            walking problem's pattern -- reverse-mode differentiation of a
+            `jnp.where` produced NaN at large tendon strain, and nothing said so.
+
+            Non-finite entries are treated as *present* (a derivative that blew up
+            is not a structural zero) but are reported loudly, because a NaN
+            Jacobian entry is a defect wherever it appears -- here it merely
+            becomes visible.
+            """
+            nonlocal n_nonfinite_samples, nonfinite_entries
+            sample = np.abs(np.asarray(sample))
+            bad = ~np.isfinite(sample)
+            if bad.any():
+                n_nonfinite_samples += 1
+                if nonfinite_entries.shape != bad.shape:
+                    nonfinite_entries = np.zeros(bad.shape, dtype=bool)
+                nonfinite_entries |= bad
+                sample = np.where(bad, 1.0, sample)
+            return target + sample
+
         rows, cols, j0 = jac_0(self.lb)
-        curr_nonzeros = np.nonzero(j0)
-        nnz = len(curr_nonzeros[0])
-        
+        # Accumulate magnitudes, never signed values: an entry that is positive at
+        # one sample point and negative at another would sum to zero and be
+        # declared structurally zero, silently handing IPOPT a Jacobian with a
+        # missing derivative.
+        found = accumulate(np.zeros(np.asarray(j0).shape), j0)
+        nnz = np.count_nonzero(found)
+
+        rng = np.random.default_rng(self.jacstruct_seed)
         no_new_nonzero_found = 0
+        samples = 1
 
-        while no_new_nonzero_found < 20:
-            # Create a random vector between lb and ub
-            x_random = np.random.uniform(self.lb, self.ub)
-            _, _, j0_ = jac_0(x_random)
+        while no_new_nonzero_found < self.jacstruct_patience:
+            x_random = rng.uniform(self.lb, self.ub)
+            _, _, j_sample = jac_0(x_random)
+            samples += 1
 
-            j0 += j0_
-            curr_nonzeros = np.nonzero(j0)
-            if nnz < len(curr_nonzeros):
-                nnz = len(curr_nonzeros[0])
+            found = accumulate(found, j_sample)
+            # `np.nonzero` returns a *tuple* (one array per dimension), so
+            # `len()` of it is the number of dimensions -- 1 -- not the number of
+            # nonzeros. Comparing against that made this test `nnz < 1`, which is
+            # false as soon as anything is nonzero: the loop always ran exactly
+            # `patience` passes and never actually detected new entries.
+            found_now = np.count_nonzero(found)
+            if found_now > nnz:
+                nnz = found_now
+                no_new_nonzero_found = 0
             else:
                 no_new_nonzero_found += 1
 
-        print(f"Found {nnz} nonzeros in jacobian structure")
-        print(f"{100 * nnz / len(j0):.2f}% of the (sparse) jacobian is nonzero")
+        if n_nonfinite_samples:
+            n_bad = int(nonfinite_entries.sum())
+            bad_rows = np.unique(np.asarray(rows)[nonfinite_entries])
+            print(
+                f"\n*** WARNING: non-finite constraint-Jacobian entries ***\n"
+                f"    {n_bad} entries were NaN or inf in {n_nonfinite_samples} of "
+                f"{samples} sparsity samples, across {len(bad_rows)} constraint "
+                f"rows (first: {bad_rows[:8].tolist()}).\n"
+                f"    They are counted as structural nonzeros so the pattern stays "
+                f"safe, but the derivative itself is wrong wherever this happens -- "
+                f"IPOPT will be handed NaN there during the solve, not just here.\n"
+                f"    The usual cause is reverse-mode differentiation of a "
+                f"`jnp.where` whose discarded branch overflows: the branch's value "
+                f"is thrown away but its infinite derivative is multiplied by a "
+                f"zero cotangent, giving NaN. Fix the constraint, not this "
+                f"detector.\n"
+            )
+
+        print(f"Found {nnz} nonzeros in jacobian structure "
+              f"({samples} samples, seed {self.jacstruct_seed})")
+        print(f"{100 * nnz / len(found):.2f}% of the (sparse) jacobian is nonzero")
         print(
-            f"{100 * nnz / (len(x_random) * self.cons.ncon):.2f}% of the full jacobian is nonzero"
+            f"{100 * nnz / (len(self.lb) * self.cons.ncon):.2f}% of the full jacobian is nonzero"
         )
-        self.jac_indices = np.nonzero(j0)
+        self.jac_indices = np.nonzero(found)
         self._init_jac = True
         self.jacstruct = rows[self.jac_indices[0]], cols[self.jac_indices[0]]
-        
+
         # Compile a JAX JIT wrapper function that slices the Jacobian array on the backend
         static_indices = jnp.array(self.jac_indices[0])
         self._compiled_jacobian = jax.jit(
             lambda states, globals_: self.cons.jacobian_data(states, globals_)[static_indices]
         )
-        
+        # Compile it here rather than leaving it to IPOPT's first Jacobian
+        # request. The work is identical; doing it during setup keeps it out of
+        # IPOPT's own timing (where it lands inside InitializeIterates and looks
+        # like solver overhead) and makes it attributable.
+        jax.block_until_ready(self._compiled_jacobian(self.template, self.globals_))
+
         return self.jacstruct
 
     def check_derivatives(self, x: jnp.ndarray = None, eps=1e-5, rtol=1e-4, atol=1e-4):

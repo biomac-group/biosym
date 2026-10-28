@@ -91,6 +91,16 @@ class Collocation:
             else:
                 self.settings = process_collocation_settings(self.model, args[1])
 
+        # Whether the dynamics residual lets RNEA compute ground contact from its
+        # own forward kinematics (default) or evaluates the contact model
+        # separately and passes the forces in via states. The fused path is
+        # 15-43x cheaper to compile and 120-150x cheaper to differentiate on 3D
+        # models; `fused_contact: false` exists to A/B the two, which is how a
+        # body-ordering bug was caught. Carried on the model because that is
+        # where _conf_core can see it, alongside compile_eom.
+        self.model.fused_contact = bool(
+            self.settings.get("settings", {}).get("fused_contact", True))
+
         # Initialize objectives and constraints
         self.constraints = confun.Constraints(self.model, self.settings)
         self.objective = objfun.ObjectiveFunction(self.model, self.settings)
@@ -221,6 +231,9 @@ class Collocation:
         self.nlp.add_option(
             "dual_inf_tol",
             float(self.settings["settings"].get("dual_inf_tol", 1)),
+        )
+        self.linear_solver = utils.configure_linear_solver(
+            self.nlp, self.settings["settings"]
         )
         self.nlp.add_option("print_level", 5)
         self.nlp.add_option("max_iter", self.settings["settings"].get("max_iter", 1000))

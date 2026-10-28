@@ -234,10 +234,30 @@ def _collect_solved_state_variables(model, solution_states, globals_dict=None) -
                     key = f"act_{key}"
                 series[key] = act_arr[:, i]
 
-    # Muscle-specific derived variables from Hill2d muscle equations.
+    # Muscle-specific derived variables from Hill2d/Millard2012 muscle equations.
     if actuator_obj is not None and hasattr(actuator_obj, "muscle_equations"):
         try:
-            f_ce, f_see, _f_pee = actuator_obj.muscle_equations(solution_states.states, solution_states.constants, model)
+            states_full = solution_states.states
+            if "Lce_dot" in getattr(actuator_obj, "idx", {}):
+                # Millard2012: Lce_dot is still its own state, read internally.
+                f_ce, f_see, _f_pee = actuator_obj.muscle_equations(states_full, solution_states.constants, model)
+            else:
+                # Hill2d: Lce_dot is derived, not a state (see hill2d.py's
+                # constraints()/_lce_dot_trajectory), so it isn't read from
+                # states_full here either. Approximate it from the solved Lce
+                # trajectory via a central difference (one-sided at the
+                # endpoints), assuming constant node spacing -- good enough
+                # for reporting/plotting, unlike the OCP's own exact
+                # backward-Euler tie.
+                Lce_all = np.asarray(states_full.actuator_model[:, actuator_obj.idx["Lce"]], dtype=float)
+                if Lce_all.shape[0] > 1 and globals_dict is not None and hasattr(globals_dict, "dur"):
+                    dt = float(globals_dict.dur) / (Lce_all.shape[0] - 1)
+                    L_ce_dot = np.gradient(Lce_all, dt, axis=0)
+                else:
+                    L_ce_dot = np.zeros_like(Lce_all)
+                f_ce, f_see, _f_pee = actuator_obj.muscle_equations(
+                    states_full, L_ce_dot, solution_states.constants, model
+                )
             f_ce = np.asarray(f_ce, dtype=float)
             f_see = np.asarray(f_see, dtype=float)
 
@@ -1319,18 +1339,10 @@ def generate_optimization_report(
                 pass
 
             if w_str == "1/BW":
-                try:
-                    masses = [body["mass"] for body in model.dicts["bodies"]]
-                    bw = float(np.sum(np.asarray(masses, dtype=float)))
-                    if bw > 0:
-                        return 1.0 / bw
-                except Exception:
-                    raise ValueError(
-                        f"Failed to evaluate symbolic weight '1/BW' for {term_kind} '{term_name}'."
-                    )
-
                 raise ValueError(
-                    f"Invalid bodyweight sum while evaluating '1/BW' for {term_kind} '{term_name}'."
+                    f"Weight '1/BW' for {term_kind} '{term_name}' is deprecated and no longer "
+                    "supported: body-weight-normalizing constraints now do so internally in "
+                    "Newtons, so a plain weight of 1.0 is the correct replacement."
                 )
 
         raise ValueError(

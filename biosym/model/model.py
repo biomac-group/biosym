@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 import yaml
 from sympy import Matrix, lambdify, symbols
+
+from biosym.utils import useful_functions as uf
 from sympy.physics.mechanics import (
     Inertia,
     KanesMethod,
@@ -79,6 +81,25 @@ class _ForceProperties(NamedTuple):
 
     def __repr__(self) -> str:
         return self.__str__()
+
+
+def is_dof_joint(joint) -> bool:
+    """Does this flat joint own a degree of freedom?
+
+    Two kinds of joint carry topology without owning a coordinate:
+      * welds -- zero axis, zero range, no motion at all;
+      * driven joints -- they move, but as a function of another coordinate (a
+        CoordinateCouplerConstraint, a CustomJoint's secondary transform axis, or
+        a locked coordinate held at a constant).
+
+    Anything indexing a per-coordinate array by joint must filter with *this*
+    predicate. Actuators are the reason it is a shared function rather than a
+    repeated comprehension: a muscle's moment-arm matrix has one column per
+    joint, and those columns must line up with `model.coordinates`. When the two
+    filters disagree the mismatch surfaces far away, as a broadcasting error deep
+    inside a muscle model.
+    """
+    return joint.get("type") != "weld" and not joint.get("driven_by")
 
 
 class BiosymModel:
@@ -150,7 +171,7 @@ class BiosymModel:
                 self.actuators = actuator_parser.get_from_xml(
                     parser.get_actuators(),
                     joints=parser.get_joints(),
-                    joint_names=[j["name"] for j in parser.get_joints()],
+                    joint_names=[j["name"] for j in parser.get_joints() if is_dof_joint(j)],
                 )
                 parser.actuators = self.actuators.get_actuators()
             if parser.has_contact_model():
@@ -188,7 +209,7 @@ class BiosymModel:
                         self.actuators = actuator_parser.get_from_xml(
                             actuator_model_file,
                             joints=parser.get_joints(),
-                            joint_names=[j["name"] for j in parser.get_joints()],
+                            joint_names=[j["name"] for j in parser.get_joints() if is_dof_joint(j)],
                         )
                         if actuators_cfg["replace_existing"] == True:
                             parser.actuators = self.actuators.get_actuators()
@@ -202,7 +223,9 @@ class BiosymModel:
                     if "scale" in actuators_cfg:
                         self._apply_actuator_scale_overrides(actuators_cfg["scale"])
                 if "joints" in cfg["model"]["additional_parameters"]:
-                    pass  # Joint limits not implemented yet # Limit actuators is also an actuator in the end
+                    # Applied after _create_dictionaries(), which is what builds
+                    # the joints list these override.
+                    self._joint_limit_cfg = cfg["model"]["additional_parameters"]["joints"]
 
         self.run = {}
         self._create_dictionaries(parser)
@@ -285,10 +308,13 @@ class BiosymModel:
 
         # Translate Internal Forces (Actuators, Muscles, etc.)
         if parser.get_n_internal_forces() > 0:
+            # Actuator models index their moment-arm/path matrices by joint, and
+            # those columns have to line up with model.coordinates -- so this must
+            # use exactly the DOF filter the coordinates themselves are built with.
             actuators = actuator_parser.get_from_osim(
                 parser.data["forces"],
                 parser.data["joints"],
-                joint_names=[j["name"] for j in parser.get_joints()],
+                joint_names=[j["name"] for j in parser.get_joints() if is_dof_joint(j)],
             )
             if actuators is not None:
                 self.actuators = actuators
@@ -345,25 +371,63 @@ class BiosymModel:
             "markers": markers,  # all other xml sites become markers
         }
 
-        # Create overviews of all states
-        n_dof = parser.get_n_joints()
+        # {coordinate: {"coordinate": driver, "scale": a, "offset": b}} for every
+        # coordinate a CoordinateCouplerConstraint drives, i.e. q = a*q_driver + b.
+        # Empty for models without such constraints. These joints still move; they
+        # are just not degrees of freedom. Consulted by the ABA backend, whose
+        # recursion assumes one independent DOF per joint.
+        self.driven_coordinates = dict(getattr(parser, "data", {}).get("driven_coordinates", {}))
+        # {coordinate: value} for every coordinate the source model locks. Held
+        # constant rather than imported as a DOF -- see
+        # OsimParser._eliminate_locked_coordinates.
+        self.locked_coordinates = dict(getattr(parser, "data", {}).get("locked_coordinates", {}))
+
+        # Create overviews of all states.
+        # Two kinds of joint carry topology but are not degrees of freedom, and must
+        # not become coordinates -- otherwise each adds a phantom decision variable:
+        #   * welds: zero axis, zero range, no motion at all;
+        #   * driven joints: they do move, but as a function of another coordinate
+        #     (a CoordinateCouplerConstraint), so their value is determined, not free.
+        #   * locked joints: pinned at a constant value by the source model.
+        dof_joints = [j for j in parser.get_joints() if is_dof_joint(j)]
+
+        # Every joint model has to copy `driven_by` from its coordinate onto the
+        # flat joints it emits, and one that forgets simply hands back a free DOF --
+        # silently, and only for the joint types that model covers. Check the
+        # outcome instead of trusting each implementation: the parser knows exactly
+        # which coordinates must not be free.
+        should_not_be_free = set(self.driven_coordinates) | set(self.locked_coordinates)
+        leaked = sorted(
+            j["name"] for j in dof_joints if j["name"] in should_not_be_free
+        )
+        if leaked:
+            raise RuntimeError(
+                f"Coordinates {leaked} are locked or coupler-driven in the source "
+                "model but became degrees of freedom. The joint model that built "
+                "them is not propagating 'driven_by' from its coordinates."
+            )
+
+        n_dof = len(dof_joints)
         self.coordinates = _ModelProperties(
-            names=[f"q_{joint['name']}" for joint in parser.get_joints()],
-            symbols=Matrix(symbols([f"q_{joint['name']}" for joint in parser.get_joints()])),
+            names=[f"q_{joint['name']}" for joint in dof_joints],
+            symbols=Matrix(symbols([f"q_{joint['name']}" for joint in dof_joints])),
             n=n_dof,
         )
         self.speeds = _ModelProperties(
-            names=[f"qd_{joint['name']}" for joint in parser.get_joints()],
-            symbols=Matrix(symbols([f"qd_{joint['name']}" for joint in parser.get_joints()])),
+            names=[f"qd_{joint['name']}" for joint in dof_joints],
+            symbols=Matrix(symbols([f"qd_{joint['name']}" for joint in dof_joints])),
             n=n_dof,
         )
         self.accs = _ModelProperties(
-            names=[f"qdd_{joint['name']}" for joint in parser.get_joints()],
-            symbols=Matrix(symbols([f"qdd_{joint['name']}" for joint in parser.get_joints()])),
+            names=[f"qdd_{joint['name']}" for joint in dof_joints],
+            symbols=Matrix(symbols([f"qdd_{joint['name']}" for joint in dof_joints])),
             n=n_dof,
         )
-        # Passive actuators need to be defined here
-        self.passive_actuators = passive_torques.PassiveTorques(self.dicts["joints"])
+        # Passive actuators need to be defined here. Welds are excluded for the
+        # same reason as above: forward() returns one torque per DOF, so it has
+        # to be built on the same joint list the coordinates were.
+        self._apply_joint_limit_defaults()
+        self.passive_actuators = passive_torques.PassiveTorques(dof_joints)
         passive_actuated_joints = self.passive_actuators.get_actuated_joints()
 
         # Gaurding against no-active-actuator case
@@ -591,6 +655,21 @@ class BiosymModel:
                 parent_frame = self.ground_frame if parent_frame is None else parent_frame
                 parent_origin = self.origin if parent_origin is None else parent_origin
 
+                # The joint frame: the parent frame rotated by this body's fixed
+                # joint orientation. OpenSim gives every joint a PhysicalOffsetFrame
+                # on each side, each with its own rotation; the parser folds the
+                # child-side rotation into this body's com/inertia/outgoing offsets
+                # (OsimParser.convert_body_frame) and leaves the parent-side rotation
+                # in body["body_orientation"] for us to apply here.
+                #
+                # Joint axes and slide directions are quantities *of the joint*, so
+                # they live in this frame, not the parent body frame. The positional
+                # offset stays in parent_frame -- OpenSim's parent_offset is measured
+                # in the parent body.
+                joint_frame = _oriented_frame(
+                    f"{body_name}_joint_frame", parent_frame, body.get("body_orientation")
+                )
+
                 body_origin = Point(f"{body_name}_origin")
                 joint_offset = _to_sympy_vector(
                     self.offset.symbols[3 * body_idx : 3 * (body_idx + 1)],
@@ -601,14 +680,9 @@ class BiosymModel:
                 n_hinges = 0
                 for joint in body["joints"]:
                     if joint["type"] == "slide":
-                        joint_offset += (
-                            _to_sympy_vector(joint["axis"], parent_frame)
-                            * self._dynamic_q[self.coordinates.names.index(f"q_{joint['name']}")]
-                        )
-                        joint_speed += (
-                            _to_sympy_vector(joint["axis"], parent_frame)
-                            * self._dynamic_qd[self.speeds.names.index(f"qd_{joint['name']}")]
-                        )
+                        symbol, symbol_dot = self._joint_symbols(joint)
+                        joint_offset += _to_sympy_vector(joint["axis"], joint_frame) * symbol
+                        joint_speed += _to_sympy_vector(joint["axis"], joint_frame) * symbol_dot
                     elif joint["type"] == "hinge":
                         n_hinges += 1
 
@@ -617,7 +691,7 @@ class BiosymModel:
                 self.body_origins[body_name] = body_origin
                 body_frame = ReferenceFrame(f"{body_name}_frame")
 
-                intermediate_frames = [parent_frame]  # We use one frame per rotation
+                intermediate_frames = [joint_frame]  # We use one frame per rotation
                 # We may need to expose intermediate frames for adding joint torques to them
                 idx_h = 0  # hidden iterator to only iterate over hinges
                 hinge_idx = 0  # iterator for all jointss
@@ -625,8 +699,7 @@ class BiosymModel:
                     joint = body["joints"][idx_h]
                     if joint["type"] == "hinge":
                         # Check if we need to add a new frame
-                        symbol = self._dynamic_q[self.coordinates.names.index(f"q_{joint['name']}")]
-                        symbol_dot = self._dynamic_qd[self.speeds.names.index(f"qd_{joint['name']}")]
+                        symbol, symbol_dot = self._joint_symbols(joint)
                         joint_angle = _to_sympy_vector(joint["axis"], intermediate_frames[-1])
                         joint_angvel = _to_sympy_vector(joint["axis"], intermediate_frames[-1])
                         if hinge_idx == n_hinges - 1:
@@ -643,11 +716,13 @@ class BiosymModel:
 
                 if n_hinges == 0:
                     # No rotational DOF (weld joint, or a body with only slides):
-                    # the body's frame is fixed in orientation to its parent.
-                    # Orient as identity (zero rotation) so v2pt_theory has a
-                    # defined angular-velocity path.
-                    body_frame.orient(parent_frame, "Axis", (0, parent_frame.z))
-                    body_frame.set_ang_vel(parent_frame, 0)    
+                    # the body's frame is fixed in orientation to its parent -- but
+                    # fixed *at the joint frame*, not aligned with the parent. A weld
+                    # off a rotated joint frame is exactly where this used to be
+                    # silently wrong. Zero rotation relative to joint_frame keeps a
+                    # defined angular-velocity path for v2pt_theory.
+                    body_frame.orient(joint_frame, "Axis", (0, joint_frame.z))
+                    body_frame.set_ang_vel(joint_frame, 0)
                 
                 self.reference_frames[body_name] = body_frame
                 build_reference_frames(children, body_frame, body_origin)
@@ -1071,7 +1146,18 @@ class BiosymModel:
         Replace the dynamicsymbols in the function with the corresponding v_ states.
         This is needed to get the correct output from the function.
         """
-        # Replace .diff first, then the others
+        # Highest derivative order first: xreplace matches structurally, so
+        # substituting d/dt(q) would not touch d2/dt2(q) and it would survive into
+        # lambdify as an unprintable Derivative.
+        #
+        # A second derivative of q reaches here whenever sympy has to obtain a
+        # point's ground velocity by differentiating its position -- which happens
+        # when one coordinate drives both a slide and a hinge on the same body, as
+        # a CustomJoint with coupled translation axes does (Rajagopal2016's
+        # patellofemoral and walker knee). d2q/dt2 is the acceleration state by
+        # definition, so this is a substitution, not an approximation.
+        function = function.xreplace(
+            dict(zip(self._dynamic_q.diff().diff(), self.accs.symbols)))
         function = function.xreplace(dict(zip(self._dynamic_q.diff(), self.speeds.symbols)))
         function = function.xreplace(dict(zip(self._dynamic_qd.diff(), self.accs.symbols)))
         function = function.xreplace(dict(zip(self._dynamic_q, self.coordinates.symbols)))
@@ -1086,6 +1172,119 @@ class BiosymModel:
         self.run["gc_model_jacobian"] = jax.jit(jax.jacobian(lambda_func))
         self.run["gc_model"] = jax.jit(lambda_func)
         self.contact_model = contact_model
+
+    def _apply_joint_limit_defaults(self) -> None:
+        """Apply a YAML `additional_parameters.joints` block to the joints list::
+
+            joints:
+              jointK2: 5000   # limit-spring stiffness [Nm/rad]
+              jointD: 2       # joint damping [Nms/rad]
+              exclude: [pelvis_tx, ...]   # optional; defaults to the floating base
+
+        These become each joint's `stiffness`/`damping`, which `PassiveTorques`
+        turns into a one-sided spring outside the coordinate's range plus linear
+        damping.
+
+        This matters because the two model sources differ: MuJoCo XML carries
+        per-joint `stiffness`/`damping` attributes that `mujoco_parser` reads
+        directly (which is where the 2D gait models get their 5000 Nm/rad limits),
+        whereas OpenSim keeps end-range behaviour in `CoordinateLimitForce`
+        objects in the ForceSet -- which biosym does not parse, and which many
+        models (Rajagopal2016 among them) do not define at all. Without this,
+        an .osim-sourced model has *zero* passive end-range torque and nothing
+        stops a joint hyperextending.
+
+        Only joints that do not already specify a value are touched, so an
+        explicit per-joint stiffness/damping from the source file always wins.
+        """
+        cfg = getattr(self, "_joint_limit_cfg", None)
+        if not cfg:
+            return
+
+        stiffness = cfg.get("jointK2")
+        damping = cfg.get("jointD")
+        if stiffness is None and damping is None:
+            return
+
+        # The floating base has no anatomical end-range to spring against --
+        # gait2d.xml likewise leaves pelvis_tx/ty/tilt at stiffness 0 while every
+        # anatomical joint gets 5000.
+        exclude = cfg.get("exclude")
+        if exclude is None:
+            exclude = [
+                joint["name"] for joint in self.dicts["joints"]
+                if str(joint.get("parent", "")).lower().startswith("ground")
+            ]
+        exclude = set(exclude)
+
+        applied = []
+        for joint in self.dicts["joints"]:
+            # Driven joints are excluded for the same reason welds are: they own no
+            # coordinate, so `PassiveTorques` (built from dof_joints) never actuates
+            # them and a stiffness here would be dead weight at best. At worst it is
+            # nonsense -- a CustomJoint's secondary *translation* axis would be given
+            # a limit spring in Nm/rad against a range measured in radians.
+            if (joint["name"] in exclude or joint.get("type") == "weld"
+                    or joint.get("driven_by")):
+                continue
+            changed = False
+            if stiffness is not None and not joint.get("stiffness", 0.0):
+                joint["stiffness"] = float(stiffness)
+                changed = True
+            if damping is not None and not joint.get("damping", 0.0):
+                joint["damping"] = float(damping)
+                changed = True
+            if changed:
+                applied.append(joint["name"])
+
+        # Report only joints this actually changed. A source file that already
+        # specifies stiffness/damping (every MuJoCo model does) keeps its own values,
+        # so the common case is that this block is a no-op and should say nothing.
+        if applied:
+            print(f"Joint limits: filled in jointK2={stiffness}, jointD={damping} on "
+                  f"{len(applied)} joint(s) that had none: {sorted(applied)}")
+
+    def _apply_actuator_scale_overrides(self, scale_cfg: dict) -> None:
+        """Rescale CoordinateActuator torque bounds per joint, from a YAML
+        `additional_parameters.actuators.scale` mapping, e.g.::
+
+            scale:
+              default: 10          # a=1 -> 10 Nm for every joint not listed below
+              arm_flex_r: {scale: 10, max_activation: 5}   # a in [-5, 5] -> up to 50 Nm
+              arm_flex_l: {scale: 10, max_activation: 5}
+
+        Each entry is either a bare number (scale, with max_activation=1) or a
+        {"scale": ..., "max_activation": ...} dict; the resulting torque bound is
+        +/- scale * max_activation. A "default" entry applies to every actuated
+        joint not otherwise listed; joints with neither an explicit entry nor a
+        "default" keep whatever bounds they already had (e.g. from optimal_force,
+        see actuator_parser._scaled_control_bounds).
+        """
+        def _resolve(entry):
+            if isinstance(entry, dict):
+                return float(entry.get("scale", 1.0)), float(entry.get("max_activation", 1.0))
+            return float(entry), 1.0
+
+        default_entry = scale_cfg.get("default")
+        candidates = (
+            self.actuators.models if isinstance(self.actuators, multi_actuator.MultiActuator)
+            else [self.actuators]
+        )
+        for actuator in candidates:
+            if not isinstance(actuator, coordinate_actuator.CoordinateActuator):
+                continue
+            joint_names = [d["joint"] for d in actuator._defs]
+            new_min = list(actuator.bounds["states"]["min"])
+            new_max = list(actuator.bounds["states"]["max"])
+            for idx, jn in enumerate(joint_names):
+                entry = scale_cfg.get(jn, default_entry)
+                if entry is None:
+                    continue
+                scale, max_act = _resolve(entry)
+                new_min[idx] = -scale * max_act
+                new_max[idx] = scale * max_act
+            actuator.bounds["states"]["min"] = jnp.array(new_min)
+            actuator.bounds["states"]["max"] = jnp.array(new_max)
 
     def _register_actuator_model(self, actuator_model: Any) -> None:
         n_states = actuator_model.get_n_states() if actuator_model is not None else 0
@@ -1113,11 +1312,87 @@ class BiosymModel:
         """Precompile the ABA (Articulated Body Algorithm) and RNEA (Recursive Newton-Euler Algorithm) functions."""
         # The idea is to have aba and rnea inside the model's run dictionary
         rnea_fun = rnea.get_rnea_biosym(self)
-        aba_fun = aba.get_aba_biosym(self)
         self._precompile_fn(rnea_fun, (self.default_states, self.default_constants), "rnea", is_jax_fn=True)
-        self._precompile_fn(aba_fun, (self.default_states, self.default_constants), "aba", is_jax_fn=True)
         self._precompile_fn(rnea_fun, (self.default_states, self.default_constants), "rnea_jacobian", jacobian=True, is_jax_fn=True)
+
+        # Same recursion, but computing ground contact from its own first pass
+        # instead of reading it out of states.ext_forces. Registered alongside
+        # rather than replacing it: run["rnea"] keeps taking external forces as
+        # an input, which is what the OpenSim inverse-dynamics comparisons and
+        # any caller supplying prescribed loads rely on.
+        if getattr(self, "gc_model", None) is not None:
+            rnea_contact_fun = rnea.get_rnea_biosym(self, fuse_contact=True)
+            self._precompile_fn(
+                rnea_contact_fun, (self.default_states, self.default_constants),
+                "rnea_contact", is_jax_fn=True)
+
+        # ABA's recursion assumes one independent DOF per joint, which a driven
+        # joint breaks (its motion belongs to another coordinate), so ABA is
+        # deliberately not registered for such models -- see
+        # aba._reject_driven_joints. Building the model must still work:
+        # only forward simulation via ABA is withheld, and the RNEA-backed
+        # mass_matrix/forcing pair covers those models instead.
+        if self.driven_joint_names:
+            print("ABA not registered: model has kinematically driven joints "
+                  f"{self.driven_joint_names}. Use the RNEA backend for forward simulation.")
+            return
+
+        aba_fun = aba.get_aba_biosym(self)
+        self._precompile_fn(aba_fun, (self.default_states, self.default_constants), "aba", is_jax_fn=True)
         self._precompile_fn(aba_fun, (self.default_states, self.default_constants), "aba_jacobian", jacobian=True, is_jax_fn=True)
+
+        # Contact-fused ABA, for forward simulation that would otherwise have to
+        # evaluate the contact model separately and feed the forces back in.
+        if getattr(self, "gc_model", None) is not None:
+            aba_contact_fun = aba.get_aba_biosym(self, fuse_contact=True)
+            self._precompile_fn(
+                aba_contact_fun, (self.default_states, self.default_constants),
+                "aba_contact", is_jax_fn=True)
+
+    def _register_rnea_mass_matrix_forcing(self) -> None:
+        """Provide model.run["mass_matrix"]/["forcing"] via RNEA, as a drop-in
+        replacement for the SymPy/Kane-derived versions built in _create_eom.
+
+        RNEA computes tau_req = M(q) qdd + C(q,qd) + g(q) - J(q)^T f_ext in a
+        single O(n) recursive pass (see aba.get_rnea_jax_model's docstring) --
+        it never forms M or the bias term separately. Both can still be
+        recovered from a handful of extra RNEA calls: bias(q,qd) = RNEA(q, qd,
+        qdd=0), and mass-matrix column i = RNEA(q, 0, qdd=e_i) - RNEA(q, 0, 0)
+        (qd=0 kills the Coriolis term, leaving pure gravity to cancel out).
+        That's n+2 RNEA evaluations for an n-DOF model instead of a single
+        symbolic expression -- but since it needs no symbolic derivation at
+        model-build time at all, it sidesteps the SymPy/Kane compile-time
+        explosion for large 3D models entirely (confirmed: rajogopal2016, 39
+        DOF, has compile_eom=True still not finished building after 18+
+        minutes, vs. ~7s for the RNEA-backed path). Benchmarked on the same
+        model at ~0.7ms/call (~2x a single direct RNEA call, not the naively
+        expected ~39x -- jax.vmap batches the per-column RNEA calls
+        efficiently) -- cheap enough for repeated OCP-solver evaluation. See
+        scratch/benchmark_rnea_vs_rnea_massmatrix.py.
+        """
+        rnea = self.run["rnea"]
+        nq = self.accs.n
+        combined_idx = self.tau.combined_idx
+
+        def _full_tau(states):
+            return jnp.zeros(nq, dtype=states.qd.dtype).at[combined_idx].set(states.tau)
+
+        def mass_matrix(states, constants):
+            zero_qd_states = states.replace(qd=jnp.zeros_like(states.qd), qdd=jnp.zeros(nq))
+            g_only = rnea(zero_qd_states, constants)
+
+            def mm_column(e_i):
+                s = states.replace(qd=jnp.zeros_like(states.qd), qdd=e_i)
+                return rnea(s, constants) - g_only
+
+            return jax.vmap(mm_column)(jnp.eye(nq)).T
+
+        def forcing(states, constants):
+            bias = rnea(states.replace(qdd=jnp.zeros(nq)), constants)
+            return _full_tau(states) - bias
+
+        self.run["mass_matrix"] = jax.jit(mass_matrix)
+        self.run["forcing"] = jax.jit(forcing)
 
     def _create_variable_dataframe(self) -> None:
         """Create a dataframe with all variables in the model."""
@@ -1173,6 +1448,67 @@ class BiosymModel:
             xmax = np.inf
             df.loc[len(df)] = [var_type, name, x0[i], xmin, xmax]
         self.variables = df
+
+    def _joint_symbols(self, joint):
+        """(value, rate) symbols for a flat joint's motion.
+
+        A free joint uses its own q/qd. A *driven* joint has no q of its own: a
+        CoordinateCouplerConstraint makes it `scale * q_driver + offset`, so it is
+        expressed in the driver's symbols and its rate is `scale * qd_driver`. The
+        body therefore still moves -- it just contributes no decision variable, and
+        Kane picks up its inertia through the driver's partial velocities.
+        """
+        driven = joint.get("driven_by")
+        if not driven:
+            q = self._dynamic_q[self.coordinates.names.index(f"q_{joint['name']}")]
+            qd = self._dynamic_qd[self.speeds.names.index(f"qd_{joint['name']}")]
+            return q, qd
+
+        driver = driven["coordinate"]
+        poly = driven.get("poly", [driven["offset"], driven["scale"]])
+        if driver is None:
+            # A locked coordinate: constant value, zero rate. No driver exists to
+            # express it in, which is exactly what `None` records.
+            return poly[0], 0
+        q = self._dynamic_q[self.coordinates.names.index(f"q_{driver}")]
+        qd = self._dynamic_qd[self.speeds.names.index(f"qd_{driver}")]
+
+        # value = sum(c_k q^k), rate = d(value)/dq * qd by the chain rule. Kane
+        # needs the rate to be the exact derivative of the value, or the partial
+        # velocities no longer match the configuration and the generalized forces
+        # come out wrong -- so both are built from the same coefficients.
+        value = sum(c * q ** k for k, c in enumerate(poly))
+        rate = sum(k * c * q ** (k - 1) for k, c in enumerate(poly) if k >= 1) * qd
+        return value, rate
+
+    @property
+    def driven_joint_names(self):
+        """Names of every joint that moves but owns no degree of freedom.
+
+        A superset of `driven_coordinates`: besides coupler-driven coordinates it
+        includes a CustomJoint's secondary transform axes, which are functions of
+        an axis handled earlier in the same joint and never appear as OpenSim
+        coordinates at all. Use this, not `driven_coordinates`, to decide whether
+        a backend can handle the model.
+        """
+        return sorted(
+            joint["name"]
+            for body in self.dicts["bodies"]
+            for joint in body.get("joints", [])
+            if joint.get("driven_by")
+        )
+
+    @property
+    def fk_body_names(self):
+        """Body names in the order `run["FK"]` returns their positions.
+
+        This is the pre-order depth-first traversal of the topology tree used to
+        build `body_origins`, which is *not* the order of `dicts["bodies"]` (for
+        Rajagopal2016 the patella sits at index 6 here but index 3 there). Zipping
+        FK output against `dicts["bodies"]` therefore silently misattributes every
+        position after the first divergence.
+        """
+        return list(self.body_origins.keys())
 
     @property
     def opt_states(self):
@@ -1307,6 +1643,32 @@ def _slice(dictionary: dict[str, Any]) -> slice:
     To make accesing states / v_ easier.
     """
     return np.arange(dictionary["idx"], dictionary["idx"] + dictionary["n"])
+
+
+def _oriented_frame(name: str, parent_frame: ReferenceFrame, orientation) -> ReferenceFrame:
+    """A frame fixed in `parent_frame`, rotated by body-fixed XYZ Euler `orientation`.
+
+    Returns `parent_frame` itself when the rotation is absent or zero, so models
+    without joint-frame rotations (every MuJoCo-sourced model, and the many OpenSim
+    joints whose frames are axis-aligned) build exactly the symbolic expressions
+    they did before -- no extra frames, no change in generated code.
+
+    The rotation is baked in as numbers rather than symbols: joint frames are fixed
+    model geometry, never optimised, so making them symbolic would grow the constant
+    vector and every Jacobian for no benefit.
+    """
+    if orientation is None:
+        return parent_frame
+    angles = np.asarray(orientation, dtype=float).reshape(-1)
+    if angles.size != 3 or not np.any(angles):
+        return parent_frame
+
+    frame = ReferenceFrame(name)
+    # rotation_matrix_xyz maps joint-frame vectors into the parent frame, i.e. it is
+    # parent.dcm(joint) -- which is exactly what SymPy's "DCM" orientation expects.
+    frame.orient(parent_frame, "DCM", Matrix(uf.rotation_matrix_xyz(angles)))
+    frame.set_ang_vel(parent_frame, 0)
+    return frame
 
 
 def _to_sympy_vector(values: list[Any], reference_frame: ReferenceFrame) -> Any:

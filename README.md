@@ -27,9 +27,40 @@ For local development in this repository, use:
 uv sync --group dev
 ```
 
+### Optional: HSL linear solvers
+
+IPOPT defaults to MUMPS, but the HSL solvers (MA27/MA57/MA77/MA86/MA97) are
+typically much faster on collocation problems. HSL is licensed separately and
+free for academic use (https://licences.stfc.ac.uk/product/coin-hsl). IPOPT
+loads it at runtime, so neither IPOPT nor `cyipopt` needs to be rebuilt.
+
+Build the `hsl_subset` source archive with meson and install it as
+`libhsl.dylib`/`libhsl.so`:
+
+```bash
+pip install meson ninja        # plus gfortran and a BLAS/LAPACK, e.g. openblas
+meson setup builddir /path/to/hsl_subset --prefix=$HOME/.local/hsl \
+  -Dlibblas=blas   -Dlibblas_path=/opt/homebrew/opt/openblas/lib \
+  -Dliblapack=lapack -Dliblapack_path=/opt/homebrew/opt/openblas/lib
+meson install -C builddir
+ln -s $HOME/.local/hsl/lib/libhsl_subset.dylib $HOME/.local/hsl/lib/libhsl.dylib
+```
+
+biosym picks the library up automatically from `~/.local/hsl/lib`,
+`/usr/local/lib`, `/opt/homebrew/lib` or `/opt/hsl/lib`, and then defaults to
+`ma57`. Other locations can be given via the `BIOSYM_HSLLIB` environment
+variable or the `hsllib` solver setting. The solver itself is chosen with the
+`linear_solver` setting:
+
+```yaml
+settings:
+  linear_solver: ma97   # default: ma57 if HSL is found, otherwise mumps
+  hsllib: /custom/path/libhsl.dylib   # optional
+```
+
 ## Usage
 
-biosym is a Python toolbox for building biomechanical models, exploring their structure and dynamics, and solving movement optimization problems. The examples cover three core workflows: loading and inspecting models for forward computations, setting up predictive gait optimal control problems from configuration files, and batching model evaluations with JAX for high-throughput or learning-based applications.
+biosym is a Python toolbox for building biomechanical models, exploring their structure and dynamics, and solving movement optimization problems. The examples cover three core workflows: loading and inspecting models for forward computations, setting up predictive gait optimal control problems from configuration files, and batching model evaluations with JAX for high-throughput or learning-based applications. See the [examples gallery](https://biosym.readthedocs.io/en/latest/auto_examples/index.html) for the full, runnable versions of these.
 
 Load and inspect a model:
 
@@ -40,8 +71,8 @@ from biosym.model.model import load_model
 model = load_model("tests/models/pendulum.xml", force_rebuild=True)
 
 # Inspect the generalized coordinates, speeds, and overall problem size.
-print(model.coordinates["names"])
-print(model.speeds["names"])
+print(model.coordinates.names)
+print(model.speeds.names)
 print(model.n_states, model.n_constants)
 ```
 
@@ -66,12 +97,12 @@ from biosym.utils import states
 
 # Load a gait model with contact and actuator dynamics.
 model = load_model("tests/models/gait2d_torque/gait2d_torque.yaml")
-# Replicate the default input state into a batch for vectorized evaluation.
-batched_inputs = states.stack_dataclasses([model.default_inputs] * 128)
+# Replicate the default state into a batch for vectorized evaluation.
+batched_states = states.concatenate([model.default_states] * 128)
 
-# Vectorize the model constraint function across the batch dimension.
-dynamics_fn = jax.vmap(model.run["confun"], in_axes=(0, None))
-batched_output = dynamics_fn(batched_inputs.states, batched_inputs.constants)
+# Vectorize the model's dynamics function across the batch dimension.
+dynamics_fn = jax.vmap(model.run["kane"], in_axes=(0, None))
+batched_output = dynamics_fn(batched_states, model.default_constants)
 
 # The result contains one dynamics evaluation per batch element.
 print(batched_output.shape)
@@ -95,7 +126,7 @@ If you use biosym in academic work, please cite it as software:
 ```bibtex
 @software{biosym_2026,
   title = {biosym: A Python toolbox for biomechanical movement simulation and optimal control},
-  author = {Markus Gambietz and Theodoros Balougias and Asghar Mahmoudi and Yipeng Zhang and Anne Koelewijn},
+  author = {Markus Gambietz and Theodoros Balougias and Asghar Mahmoudi and Yipeng Zhang and Anne D. Koelewijn},
   year = {2026},
   version = {0.1.0},
   url = {https://github.com/biomac-group/biosym}

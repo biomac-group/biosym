@@ -129,6 +129,48 @@ def jacobian_per(states_list, _, dims, id_symmetry, nnodes_dur, settings):
     return r, c, d
 
 
+# Coordinates whose sign flips when a pose is mirrored left-right: the frontal
+# and transverse ones. A model with any of these cannot be mirrored by permuting
+# the left and right entries alone -- see _warn_if_mirror_needs_sign_flips.
+_SIGN_FLIPPING_ON_MIRROR = (
+    "pelvis_list", "pelvis_obliquity", "pelvis_rotation", "pelvis_tz",
+    "hip_adduction", "hip_rotation", "lumbar_bending", "lumbar_rotation",
+    "subtalar_angle", "arm_add", "arm_rot",
+)
+
+
+def _warn_if_mirror_needs_sign_flips(names):
+    """Warn when `symmetry: true` is being asked of a model it cannot describe.
+
+    The symmetric-periodicity map below is a pure *permutation*: it swaps each
+    `_l` entry with its `_r` partner and leaves everything else alone. For a
+    planar model that is the whole of left-right mirroring, which is why the 2D
+    gait problems use it. In 3D it is not: mirroring also negates every frontal
+    and transverse coordinate (a 5 deg pelvic list to the left becomes 5 deg to
+    the *right*, i.e. -5), and a coordinate with no left/right partner at all --
+    `pelvis_rotation`, `lumbar_bending` -- maps to *minus itself*, not to itself.
+
+    Without this warning the failure is silent and expensive: the constraint is
+    perfectly satisfiable, so IPOPT simply converges to a half-cycle that is not
+    the mirror of the other half, and the resulting "gait" is asymmetric in the
+    frontal plane with nothing anywhere reporting a problem. Use full-cycle
+    periodicity (`symmetry: false`) on 3D models until the sign flips are
+    implemented.
+    """
+    affected = sorted({
+        stem for stem in _SIGN_FLIPPING_ON_MIRROR
+        if any(stem in name for name in names)
+    })
+    if affected:
+        print(
+            "periodicity WARNING: 'symmetry: true' mirrors left and right by "
+            "permutation only, but this model has coordinates whose sign must also "
+            f"flip when mirrored: {affected}. The constraint will still solve -- to a "
+            "half-cycle that is not actually the mirror of the other half. Use "
+            "'symmetry: false' (a full gait cycle) on 3D models."
+        )
+
+
 def get_symmetry_indices(model):
     index_map = {}
     used = set()
@@ -139,6 +181,7 @@ def get_symmetry_indices(model):
         names = names + model.contact_model.state_vector
     if model.actuator_model.get_n_states() > 0:
         names = names + model.actuator_model.state_vector
+    _warn_if_mirror_needs_sign_flips(names)
     for i, name in enumerate(names):
         if i in used:
             continue

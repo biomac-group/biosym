@@ -25,10 +25,34 @@ Passive torques are NOT built here -- they are always-on, derived from the
 joints, and constructed directly in model.py as PassiveTorques(joints).
 """
 
+import math
 import xml.etree.ElementTree as ET
 
 from biosym.model.actuators.actuator_models import *
 from biosym.model.actuators.multi_actuator import MultiActuator
+
+
+def _scaled_control_bounds(p, default_bound=1.0):
+    """Read OpenSim's `optimal_force` (generalized_force = control * optimal_force)
+    and control bounds, returning the resulting (min, max) generalized-force bounds.
+
+    OSIM CoordinateActuator/TorqueActuator elements very often leave
+    min_control/max_control at OpenSim's own default of +/-infinity (relying on
+    optimal_force alone as the "gain", with actual bounds left to whichever tool
+    solves the problem) -- infinite bounds are useless for biosym's direct
+    collocation, so a non-finite control bound falls back to a nominal
+    +/-`default_bound` activation range, matching the "a=1 -> tau=optimal_force"
+    convention used elsewhere in biosym (e.g. MuJoCo's gear/ctrlrange, read in
+    `_read_xml_coordinate` below).
+    """
+    scale = float(p.get("optimal_force", 1.0))
+    min_c = float(p.get("min_control", -default_bound))
+    max_c = float(p.get("max_control", default_bound))
+    if not math.isfinite(min_c):
+        min_c = -default_bound
+    if not math.isfinite(max_c):
+        max_c = default_bound
+    return min_c * scale, max_c * scale
 
 
 # ----------------------------------------------------------------------
@@ -52,28 +76,50 @@ def _canonical(type_name):
 # ----------------------------------------------------------------------
 def _read_osim_coordinate(force):
     p = force.get("parameters", {})
+    min_, max_ = _scaled_control_bounds(p)
     return {
         "name": force.get("name"),
         "joint": p.get("coordinate"),
-        "min": float(p.get("min_control", -1e4)),
-        "max": float(p.get("max_control",  1e4)),
+        "min": min_,
+        "max": max_,
     }
 
 def _read_osim_torque(force):
     p = force.get("parameters", {})
+    min_, max_ = _scaled_control_bounds(p)
     return {
         "name": force.get("name"),
         "bodyA": p.get("bodyA"),
         "bodyB": p.get("bodyB"),
         "axis": _parse_axis(p.get("axis")),
         "torque_is_global": str(p.get("torque_is_global", "false")).lower() == "true",
-        "min": float(p.get("min_control", -1e4)),
-        "max": float(p.get("max_control",  1e4)),
+        "min": min_,
+        "max": max_,
     }
 
+def _read_osim_muscle(force):
+    # Millard2012's constructor consumes the raw force dict directly (it needs
+    # the full nested "parameters", including "_fitted_path" -- see
+    # Millard2012.__init__), so this reader is a passthrough, same idea as
+    # hill_2d's XML reader passing raw <muscle> elements straight through.
+    # Returning None (rather than raising) lets _parse_osim skip this muscle
+    # with a clear message when the (expensive, opt-in) path fit hasn't been
+    # run -- same graceful-skip behavior as an unregistered/unbuildable type,
+    # so loading a model without `fit_muscle_paths=True` still works (just
+    # without muscle actuation), matching prior behavior for these forces.
+    if "_fitted_path" not in force.get("parameters", {}):
+        print(f"actuator_parser: skipping muscle '{force.get('name')}' -- no fitted "
+              f"path data (build with BiosymModel(..., fit_muscle_paths=True) to include it).")
+        return None
+    return force
+
 _OSIM_READERS = {
-    "CoordinateActuator": _read_osim_coordinate,
-    "TorqueActuator":     _read_osim_torque,
+    "CoordinateActuator":            _read_osim_coordinate,
+    "TorqueActuator":                _read_osim_torque,
+    # Both equilibrium muscle models consume the raw force dict, so they share
+    # the passthrough reader; only their constitutive curves differ.
+    "Millard2012EquilibriumMuscle":  _read_osim_muscle,
+    "Thelen2003Muscle":              _read_osim_muscle,
 }
 
 
@@ -108,9 +154,11 @@ _XML_READERS = {
 # NOTE: register any new actuator implementation here.
 # ----------------------------------------------------------------------
 _ACTUATOR_BUILDERS = {
-    "CoordinateActuator": lambda items, joints, jn, defaults: coordinate_actuator.CoordinateActuator(items),
-    "TorqueActuator":     lambda items, joints, jn, defaults: torque_actuator.TorqueActuator(items, joints),
-    "hill_2d":            lambda items, joints, jn, defaults: hill2d.Hill2d(jn, items, defaults),
+    "CoordinateActuator":            lambda items, joints, jn, defaults: coordinate_actuator.CoordinateActuator(items),
+    "TorqueActuator":                lambda items, joints, jn, defaults: torque_actuator.TorqueActuator(items, joints),
+    "hill_2d":                       lambda items, joints, jn, defaults: hill2d.Hill2d(jn, items, defaults),
+    "Millard2012EquilibriumMuscle":  lambda items, joints, jn, defaults: millard2012.Millard2012(items, jn),
+    "Thelen2003Muscle":              lambda items, joints, jn, defaults: thelen2003.Thelen2003(items, jn),
 }
 
 
@@ -151,9 +199,14 @@ def _parse_osim(forces):
             print(f"actuator_parser: actuator type '{ctype}' is buildable but has "
                   f"no OSIM reader yet; skipping force '{force.get('name')}'.")
             continue
-        groups.setdefault(ctype, []).append(reader(force))
+        item = reader(force)
+        if item is None:
+            # Reader declined (e.g. a muscle without fitted path data yet);
+            # it already printed why.
+            continue
+        groups.setdefault(ctype, []).append(item)
     # OSIM has no MuJoCo-style <default> block, so defaults is None per group.
-    return [(ctype, items, None) for ctype, items in groups.items()]
+    return [(ctype, items, None) for ctype, items in groups.items() if items]
 
 
 def _parse_xml(root):

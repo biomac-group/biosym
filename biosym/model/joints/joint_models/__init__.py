@@ -1,1 +1,1 @@
-__all__ = ["pin_joint", "planar_joint", "weld_joint"]
+__all__ = ["pin_joint", "planar_joint", "weld_joint", "custom_joint", "universal_joint"]

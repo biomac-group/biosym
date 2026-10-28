@@ -148,6 +148,20 @@ def _materialize(states, model):
     return states.replace(**fills) if fills else states
 
 
+def calc_actuator_forces(states, model, constants=None, states_prev=None, h=None):
+    """The actuator half of calc_forces: internal joint torques only.
+
+    Split out for the fused-contact path, where the ground-contact forward pass
+    happens inside the RNEA recursion and so must NOT also be run here. See
+    _conf_core.
+    """
+    if constants is None:
+        constants = model.default_constants
+    states = _materialize(states, model)
+    internal_forces = model.run["actuator_model"](states, constants, states_prev=states_prev, h=h)
+    return states.replace(tau=internal_forces.flatten())
+
+
 def calc_forces(states, model, constants=None, states_prev=None, h=None):
     """
     First stage of the dynamics evaluation: run the ground-contact and actuator
@@ -241,7 +255,35 @@ def confun_rnea_tau(states, constants, model):
     return model.run["rnea"](states, constants) - full_tau
 
 
+def _use_fused_contact(model):
+    """Whether the dynamics residual should let RNEA compute ground contact.
+
+    Requires the RNEA backend (the SymPy mass_matrix/forcing path has no
+    recursion to fuse into), a contact model, and that nothing has switched it
+    off -- `settings: {fused_contact: false}` on the collocation config, which
+    exists so the two paths can be A/B'd against each other. That comparison is
+    not hypothetical: it is what caught a body-ordering mismatch between
+    model.rigid_bodies and RNEA's body_specs during development.
+    """
+    return (
+        not getattr(model, "compile_eom", True)
+        and "rnea_contact" in getattr(model, "run", {})
+        and getattr(model, "fused_contact", True)
+    )
+
+
 def _conf_core(model, states, constants, states_prev=None, h=None):
+    if _use_fused_contact(model):
+        # Contact is computed inside the recursion from its own forward
+        # kinematics, so only the actuators are evaluated here -- running
+        # calc_forces would compute the contact forces a second time,
+        # symbolically, which is the expensive thing being avoided.
+        states_filled = calc_actuator_forces(
+            states, model, constants, states_prev=states_prev, h=h)
+        full_tau = jnp.zeros(model.accs.n, dtype=states.qd.dtype).at[
+            model.tau.combined_idx].set(states_filled.tau)
+        return model.run["rnea_contact"](states_filled, constants) - full_tau
+
     states_filled = calc_forces(states, model, constants, states_prev=states_prev, h=h)
     if getattr(model, "compile_eom", True):
         return confun_mm_tau(states_filled, constants, model)

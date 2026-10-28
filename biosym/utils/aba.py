@@ -2,6 +2,8 @@ from functools import partial
 
 import numpy as np
 
+from biosym.utils import useful_functions as uf
+
 try:
     import jax
     import jax.numpy as jnp
@@ -114,6 +116,81 @@ def _normalize_joint_axis(axis, joint_name, body_name):
     return axis_array / norm
 
 
+def _reject_driven_joints(model):
+    """Refuse models containing joints that do not own a degree of freedom.
+
+    ABA's recursion assumes every joint owns an independent degree of freedom: the
+    backward sweep solves for one acceleration per joint. A driven joint
+    (`q = a*q_driver + b`) breaks that -- its motion belongs to another coordinate,
+    so it contributes to the tree's transforms and inertia without owning an
+    acceleration of its own.
+
+    Two things produce driven joints, and both must be caught here:
+      * a `CoordinateCouplerConstraint` (Rajagopal2016's `knee_angle_r_beta`);
+      * a CustomJoint's secondary transform axes, which move as functions of an
+        axis handled earlier in the same joint (the walker knee's tibiofemoral
+        translations). These never appear in `driven_coordinates`, so checking
+        that alone would let a walker-knee model through into a recursion that
+        cannot represent it.
+
+    Supporting them properly means either projecting coordinates (`M_red = G^T M G`)
+    or gear-coupling the shared DOF inside the recursion. Until then the RNEA /
+    mass-matrix path, which does handle driven joints, is the supported route.
+    """
+    driven = sorted(
+        joint["name"]
+        for body in model.dicts["bodies"]
+        for joint in body.get("joints", [])
+        if joint.get("driven_by")
+    )
+    if driven:
+        raise NotImplementedError(
+            "ABA is disabled for models with kinematically driven joints. "
+            f"These joints are driven by another coordinate: {driven}. "
+            "ABA's recursion assumes one independent DOF per joint. Use the RNEA "
+            "backend instead (SimulationEnvironment(..., dynamics_backend='rnea'))."
+        )
+
+
+def _pad_polynomials(polynomials):
+    """Ascending-coefficient rows padded to a common length -> (dof, degree+1)."""
+    if not polynomials:
+        return np.zeros((0, 2), dtype=np.float64)
+    width = max(2, max(len(p) for p in polynomials))
+    padded = np.zeros((len(polynomials), width), dtype=np.float64)
+    for row, poly in enumerate(polynomials):
+        padded[row, : len(poly)] = poly
+    return padded
+
+
+def _poly_and_derivatives(coefficients, x):
+    """Evaluate `p(x)`, `p'(x)` and `p''(x)` for a stack of polynomials.
+
+    `coefficients` is `(dof, degree+1)` ascending, `x` is `(dof,)`. Returns three
+    `(dof,)` arrays.
+
+    All three are needed because a driven joint's motion is a *function* of its
+    driver, so the chain rule runs all the way to acceleration:
+
+        theta   = p(q)
+        theta'  = p'(q) qd
+        theta'' = p'(q) qdd + p''(q) qd^2
+
+    The `p''` term vanishes for the affine maps a coupler constraint produces,
+    which is why it could be missed; it does not vanish for a knee spline.
+    """
+    degree = coefficients.shape[1]
+    powers = jnp.stack([x ** k for k in range(degree)], axis=1)  # (dof, degree)
+    value = jnp.sum(coefficients * powers, axis=1)
+
+    k = jnp.arange(degree, dtype=coefficients.dtype)
+    first = jnp.sum(coefficients * k * jnp.concatenate(
+        [jnp.zeros_like(powers[:, :1]), powers[:, :-1]], axis=1), axis=1)
+    second = jnp.sum(coefficients * k * (k - 1.0) * jnp.concatenate(
+        [jnp.zeros_like(powers[:, :2]), powers[:, :-2]], axis=1), axis=1)
+    return value, first, second
+
+
 def _build_runtime_model(model):
     original_bodies = list(model.dicts["bodies"])
     original_body_indices = {body["name"]: index for index, body in enumerate(original_bodies)}
@@ -122,6 +199,10 @@ def _build_runtime_model(model):
     q_index_map = _state_index_map(model.coordinates.names, "q_")
     qd_index_map = _state_index_map(model.speeds.names, "qd_")
     tau_index_map = _force_index_map(model)
+    # Index of the trailing zero every q/qd/qdd array is padded with; a joint with
+    # no coordinate of its own reads from here.
+    n_q = model.coordinates.n
+    n_qd = model.speeds.n
 
     const_g_start = _constant_offset_from_names(model, "g")
     const_mass_start = _constant_offset_from_names(model, "mass")
@@ -140,12 +221,17 @@ def _build_runtime_model(model):
     body_specs = []
     for body_index, body in enumerate(bodies):
         original_body_index = original_body_indices[body["name"]]
-        joints = body.get("joints", [])
+        # Welds carry parent/child topology but no DOF (and so no q/qd/tau
+        # index): the body stays in the tree, rigidly attached to its parent by
+        # the usual fixed offset, still contributing its mass and inertia.
+        joints = [j for j in body.get("joints", []) if j.get("type") != "weld"]
         joint_types = []
         joint_axes = []
         q_indices = []
         qd_indices = []
         tau_indices = []
+        joint_polys = []
+        is_driven = []
 
         for joint in joints:
             joint_type = joint.get("type")
@@ -163,10 +249,33 @@ def _build_runtime_model(model):
                 joint_axis = np.asarray(raw_axis, dtype=np.float64)
 
             joint_axes.append(joint_axis)
-            joint_name = joint["name"]
-            q_indices.append(q_index_map[joint_name])
-            qd_indices.append(qd_index_map[joint_name])
-            tau_indices.append(tau_index_map.get(joint_name, -1))
+            # A driven joint has no q of its own: its motion is a polynomial in
+            # some driver's coordinate. Point its indices at that driver and record
+            # the coefficients; the sweeps read q/qd/qdd through the polynomial and
+            # its derivatives, and any generalized force it develops is projected
+            # back onto the driver by the same Jacobian.
+            driven = joint.get("driven_by")
+            is_driven.append(bool(driven))
+            if driven:
+                poly = list(driven.get("poly", [driven["offset"], driven["scale"]]))
+            else:
+                poly = [0.0, 1.0]  # identity: the joint is its own coordinate
+            joint_polys.append(poly)
+
+            if driven and driven["coordinate"] is None:
+                # A locked coordinate has no driver to read from. Every q/qd/qdd
+                # array is padded with one trailing zero for exactly this purpose,
+                # so point at that slot: the polynomial is a constant, so whatever
+                # is read there is multiplied by zero anyway.
+                q_indices.append(n_q)
+                qd_indices.append(n_qd)
+                tau_indices.append(-1)
+            else:
+                joint_name = driven["coordinate"] if driven else joint["name"]
+                q_indices.append(q_index_map[joint_name])
+                qd_indices.append(qd_index_map[joint_name])
+                # A driven joint is never actuated in its own right.
+                tau_indices.append(-1 if driven else tau_index_map.get(joint_name, -1))
 
         ext_force_start = ext_force_body_map.get(body["name"])
         ext_torque_start = ext_torque_body_map.get(body["name"])
@@ -180,8 +289,25 @@ def _build_runtime_model(model):
                 "dof": len(joints),
                 "joint_types": tuple(joint_types),
                 "joint_axes": np.asarray(joint_axes, dtype=np.float64),
+                # Fixed rotation of this body's joint frame, from the source model's
+                # joint orientation (OpenSim's PhysicalOffsetFrame orientation,
+                # MuJoCo's euler); identity for models that do not rotate their joint
+                # frames. Stored transposed because this recursion works in the
+                # passive (parent->child) convention -- see _passive_rotation, which
+                # is Rodrigues transposed -- whereas rotation_matrix_xyz returns the
+                # active child->parent matrix.
+                "fixed_rotation": uf.rotation_matrix_xyz(
+                    np.asarray(body.get("body_orientation") or (0.0, 0.0, 0.0), dtype=np.float64)
+                ).T,
                 "q_indices": np.asarray(q_indices, dtype=np.int32),
                 "qd_indices": np.asarray(qd_indices, dtype=np.int32),
+                # Map from the (possibly shared) driving coordinate to this joint's
+                # own motion, as ascending polynomial coefficients:
+                #   angle = sum_k joint_polys[j, k] * q[q_index[j]]**k
+                # `[0, 1]` (the identity) for ordinary free joints. Rows are padded
+                # with zeros to a common degree so this is one rectangular array.
+                "joint_polys": _pad_polynomials(joint_polys),
+                "is_driven": tuple(is_driven),
                 "tau_indices": np.asarray(tau_indices, dtype=np.int32),
                 "mass_index": const_mass_start + original_body_index,
                 "inertia_indices": np.arange(
@@ -338,6 +464,46 @@ def _body_inertia_blocks(mass, com, inertia_cm):
     inertia_vw = -mass * com_skew
     inertia_vv = mass * jnp.eye(3, dtype=inertia_cm.dtype)
     return inertia_ww, inertia_wv, inertia_vw, inertia_vv
+
+
+def _absolute_position(parent_index, translation_parent, abs_positions, abs_rotations):
+    """This body's origin in the ground frame, for a contact callback.
+
+    `translation_parent` is a parent-frame offset (that is what _transform_motion
+    assumes), and abs_rotations[parent] is R(parent<-ground), so its transpose
+    maps the offset out to ground. The root's offset is already a ground vector.
+
+    Only ever called when a contact callback is present -- the recursions'
+    body loops are unrolled at trace time, so guarding the call keeps this out
+    of the graph entirely on the ordinary path.
+    """
+    if parent_index == -1:
+        return translation_parent
+    return abs_positions[parent_index] + abs_rotations[parent_index].T @ translation_parent
+
+
+def _subtract_contact_wrenches(p_bias_list, abs_rotations, contact_forces,
+                               contact_moments, contact_body_slots):
+    """Fold contact wrenches into already-computed bias forces, in place.
+
+    Applied after the kinematics sweep rather than inside it: contact needs every
+    body's kinematics before it can evaluate any pair, and nothing between the
+    sweep and the backward pass reads p_bias. Since bias = v x Iv - f_ext, an
+    additional external wrench is simply another subtraction.
+
+    Wrenches arrive in the ground frame with moments about each body's origin --
+    what BaseContact returns -- and are rotated into the body frame here, exactly
+    as the ext_forces read from the state vector are.
+    """
+    for body_index, slot in enumerate(contact_body_slots):
+        if slot < 0:
+            continue  # this body carries no contact geometry
+        rotation = abs_rotations[body_index]
+        wrench = jnp.vstack([
+            (rotation @ contact_moments[slot])[:, None],
+            (rotation @ contact_forces[slot])[:, None],
+        ])
+        p_bias_list[body_index] = p_bias_list[body_index] - wrench
 
 
 def _transform_motion(rotation, translation, spatial_motion):
@@ -586,12 +752,28 @@ def _reduce_articulated_body_generic(i_ww, i_wv, i_vw, i_vv, subspace, tau_body,
     }
 
 
-def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravity_sign=-1.0, ext_force_callback=None):
-    """Return a pure-JAX joint-acceleration kernel for the model."""
+def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravity_sign=-1.0,
+                      ext_force_callback=None, contact_callback=None, contact_body_slots=None):
+    """Return a pure-JAX joint-acceleration kernel for the model.
+
+    contact_callback / contact_body_slots: as in get_rnea_jax_model -- ground
+    contact computed from this recursion's own kinematics instead of being
+    passed in through ext_forces.
+
+    Note the callback is applied in BOTH the ABA sweep and the RNEA residual
+    that the custom JVP differentiates. They have to agree: the tangent solves
+    M dqdd = -dr/dtheta with r the RNEA residual, so contact present in one and
+    absent from the other would give a derivative that silently disagrees with
+    its own primal. It is deliberately NOT applied inside _apply_M_inv, which is
+    a pure inertia solve where a configuration-dependent external force would be
+    wrong."""
     if jax is None:
         raise ImportError("JAX is required for get_aba_jax_model")
     if regularization < 0.0:
         raise ValueError("regularization must be non-negative")
+    if contact_callback is not None and contact_body_slots is None:
+        raise ValueError("contact_callback requires contact_body_slots")
+    _reject_driven_joints(model)
 
     runtime_model = _build_runtime_model(model)
     body_specs = runtime_model["body_specs"]
@@ -613,11 +795,17 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             _tau_to_qd_np[_qdi] = _tau_lup[_ji]
     _tau_to_qd_map = jnp.asarray(_tau_to_qd_np, dtype=jnp.int32)
 
-    def _run_aba_core(q, qd, tau_full, ext_forces_conc, constants):
+    def _run_aba_core(q, qd, tau_full, ext_forces_conc, constants, with_contact=True):
         """
         Core ABA body loops — ext forces already resolved (no callback), returns qdd.
         Used by _run_aba_impl (full dynamics) and _apply_M_inv (pure inertia solve).
+
+        with_contact=False suppresses the contact callback. _apply_M_inv needs
+        that: it applies M^-1 to a vector, and contact force depends on
+        configuration, so including it would make the "mass matrix" solve
+        something other than a mass matrix solve.
         """
+        use_contact = with_contact and contact_callback is not None
         float_dtype = q.dtype
         zero_vec3 = jnp.zeros((3,), dtype=float_dtype)
         zero_spatial = jnp.zeros((6, 1), dtype=float_dtype)
@@ -636,6 +824,7 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
         subspace_list = []
         tau_list = []
         abs_rotation_list = []
+        abs_position_list = []  # only populated when contact needs it
         i_ww_list = []
         i_wv_list = []
         i_vw_list = []
@@ -643,8 +832,13 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
 
         for body_index, body_spec in enumerate(body_specs):
             dof = body_spec["dof"]
-            q_body = q_pad[jnp.asarray(body_spec["q_indices"], dtype=jnp.int32)]
-            qd_body = qd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            # A driven joint's motion is a polynomial in its driver's coordinate;
+            # a free joint's polynomial is the identity, so this is one code path.
+            _poly = jnp.asarray(body_spec["joint_polys"], dtype=float_dtype)
+            _q_drv = q_pad[jnp.asarray(body_spec["q_indices"], dtype=jnp.int32)]
+            _qd_drv = qd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            q_body, _dpoly, _ddpoly = _poly_and_derivatives(_poly, _q_drv)
+            qd_body = _dpoly * _qd_drv
             tau_body = tau_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)][:, None]
             mass = constants[body_spec["mass_index"]]
             inertia_cm = _inertia_matrix_from_vector(constants[jnp.asarray(body_spec["inertia_indices"], dtype=jnp.int32)])
@@ -653,13 +847,20 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             axes = jnp.asarray(body_spec["joint_axes"], dtype=float_dtype)
             joint_type_row = body_spec["joint_types"]
 
-            local_rotation = identity3
+            # See the matching comment in the RNEA sweeps: start from the joint
+            # frame's fixed rotation, not identity.
+            local_rotation = jnp.asarray(body_spec["fixed_rotation"], dtype=float_dtype)
             hinge_rotations = []
             for joint_index in range(dof):
                 joint_type = joint_type_row[joint_index]
                 axis = axes[joint_index]
                 if joint_type == SLIDE_JOINT:
-                    translation_parent = translation_parent + axis * q_body[joint_index]
+                    # `translation_parent` is a parent-frame quantity (that is what
+                    # _transform_motion assumes), but a slide axis is expressed in the
+                    # joint frame -- rotate it back out before adding.
+                    axis_in_parent = jnp.asarray(
+                        body_spec["fixed_rotation"], dtype=float_dtype).T @ axis
+                    translation_parent = translation_parent + axis_in_parent * q_body[joint_index]
                     hinge_rotations.append(identity3)
                 elif joint_type == HINGE_JOINT:
                     passive_rotation = _passive_rotation(axis, q_body[joint_index], float_dtype)
@@ -684,12 +885,35 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
                 if joint_type == HINGE_JOINT:
                     column = jnp.vstack([hinge_axes_in_body[joint_index][:, None], jnp.zeros((3, 1), dtype=float_dtype)])
                 elif joint_type == SLIDE_JOINT:
-                    axis_body = local_rotation @ axes[joint_index]
+                    # The slide axis is a joint-frame quantity, but this column
+                    # must be expressed in the body frame. `local_rotation` maps
+                    # parent -> body (it already contains `fixed_rotation`), so
+                    # rotate the axis out to the parent first; feeding it the
+                    # joint-frame axis directly applies the fixed rotation twice.
+                    # Invisible unless a joint has BOTH a rotated frame and a slide
+                    # -- see the `custom_multiaxis` validation model.
+                    axis_body = local_rotation @ (
+                        jnp.asarray(body_spec["fixed_rotation"], dtype=float_dtype).T
+                        @ axes[joint_index])
                     column = jnp.vstack([jnp.zeros((3, 1), dtype=float_dtype), axis_body[:, None]])
                 else:
                     column = jnp.zeros((6, 1), dtype=float_dtype)
                 subspace_columns.append(column)
-                v_k = column * qd_body[joint_index]
+
+            # Accumulate the velocity-product bias along the *physical* chain, not
+            # the order the axes happen to be declared in. biosym places a body's
+            # origin with its slides and only then applies its hinges (see
+            # build_reference_frames in model.py), so every slide sits closer to the
+            # parent than every hinge regardless of listing order. OpenSim's
+            # SpatialTransform declares rotations first, so list order is the
+            # reverse of the physical one, and c_joint comes out wrong for any joint
+            # carrying both -- a walker knee, or ground_pelvis with a rotated frame.
+            chain_order = (
+                [k for k in range(dof) if joint_type_row[k] == SLIDE_JOINT]
+                + [k for k in range(dof) if joint_type_row[k] != SLIDE_JOINT]
+            )
+            for joint_index in chain_order:
+                v_k = subspace_columns[joint_index] * qd_body[joint_index]
                 c_joint = c_joint + _spatial_cross_motion(v_previous, v_k)
                 v_joint = v_joint + v_k
                 v_previous = v_previous + v_k
@@ -703,6 +927,10 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             else:
                 v_parent = v_list[parent_index]
                 absolute_rotation = local_rotation @ abs_rotation_list[parent_index]
+
+            if use_contact:
+                abs_position_list.append(_absolute_position(
+                    parent_index, translation_parent, abs_position_list, abs_rotation_list))
 
             translation_col = translation_parent[:, None]
             v_body = _transform_motion(local_rotation, translation_col, v_parent) + v_joint
@@ -738,6 +966,13 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             i_wv_list.append(i_wv)
             i_vw_list.append(i_vw)
             i_vv_list.append(i_vv)
+
+        # ── Contact, from the kinematics just computed (see _run_rnea_impl) ──
+        if use_contact:
+            _subtract_contact_wrenches(
+                p_list, abs_rotation_list,
+                *contact_callback(abs_rotation_list, abs_position_list, v_list, constants),
+                contact_body_slots)
 
         u_list = [None] * len(body_specs)
         d_inv_list = [None] * len(body_specs)
@@ -891,6 +1126,9 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
         ext_pad = jnp.concatenate([ext_forces_conc[:n_ext], jnp.zeros((1,), dtype=float_dtype)])
 
         # ── Pass 1: Forward kinematics (same structure as ABA) ───────────────
+        dpoly_list        = []  # p'(q_driver) per joint, the driven-joint Jacobian
+        ddpoly_list       = []  # p''(q_driver), for the acceleration chain rule
+        qd_driver_list    = []
         v_list            = []
         c_list            = []
         p_bias_list       = []  # v_i × (I_i v_i) − f_ext_i  (body inertia, NOT articulated)
@@ -898,6 +1136,7 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
         translation_list  = []
         subspace_list     = []
         abs_rotation_list = []
+        abs_position_list = []  # only populated when contact needs it
         Ibody_ww_list     = []
         Ibody_wv_list     = []
         Ibody_vw_list     = []
@@ -905,8 +1144,17 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
 
         for body_index, body_spec in enumerate(body_specs):
             dof = body_spec["dof"]
-            q_body  = q_pad[jnp.asarray(body_spec["q_indices"],   dtype=jnp.int32)]
-            qd_body = qd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            # See the ABA sweep: driven joints map through their driver's coordinate.
+            _poly   = jnp.asarray(body_spec["joint_polys"], dtype=float_dtype)
+            _q_drv  = q_pad[jnp.asarray(body_spec["q_indices"],   dtype=jnp.int32)]
+            _qd_drv = qd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            q_body, _dpoly, _ddpoly = _poly_and_derivatives(_poly, _q_drv)
+            qd_body = _dpoly * _qd_drv
+            # Pass 2 needs the Jacobian and its derivative again, for the
+            # acceleration chain rule and for projecting tau back onto the driver.
+            dpoly_list.append(_dpoly)
+            ddpoly_list.append(_ddpoly)
+            qd_driver_list.append(_qd_drv)
             mass       = constants[body_spec["mass_index"]]
             inertia_cm = _inertia_matrix_from_vector(constants[jnp.asarray(body_spec["inertia_indices"], dtype=jnp.int32)])
             com        = constants[jnp.asarray(body_spec["com_indices"],    dtype=jnp.int32)]
@@ -914,13 +1162,23 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             axes           = jnp.asarray(body_spec["joint_axes"],  dtype=float_dtype)
             joint_type_row = body_spec["joint_types"]
 
-            local_rotation  = identity3
+            # Start from the joint frame's fixed rotation rather than identity: each
+            # hinge left-multiplies, giving R_child<-parent = R_jn ... R_j1 R_fixed,
+            # i.e. the joint rotations act on axes already expressed in the joint
+            # frame. Identity here silently mislocates every descendant of a rotated
+            # joint frame.
+            local_rotation  = jnp.asarray(body_spec["fixed_rotation"], dtype=float_dtype)
             hinge_rotations = []
             for joint_index in range(dof):
                 joint_type = joint_type_row[joint_index]
                 axis = axes[joint_index]
                 if joint_type == SLIDE_JOINT:
-                    translation_parent = translation_parent + axis * q_body[joint_index]
+                    # `translation_parent` is a parent-frame quantity (that is what
+                    # _transform_motion assumes), but a slide axis is expressed in the
+                    # joint frame -- rotate it back out before adding.
+                    axis_in_parent = jnp.asarray(
+                        body_spec["fixed_rotation"], dtype=float_dtype).T @ axis
+                    translation_parent = translation_parent + axis_in_parent * q_body[joint_index]
                     hinge_rotations.append(identity3)
                 elif joint_type == HINGE_JOINT:
                     passive_rotation = _passive_rotation(axis, q_body[joint_index], float_dtype)
@@ -945,12 +1203,35 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
                 if joint_type == HINGE_JOINT:
                     column = jnp.vstack([hinge_axes_in_body[joint_index][:, None], jnp.zeros((3, 1), dtype=float_dtype)])
                 elif joint_type == SLIDE_JOINT:
-                    axis_body = local_rotation @ axes[joint_index]
+                    # The slide axis is a joint-frame quantity, but this column
+                    # must be expressed in the body frame. `local_rotation` maps
+                    # parent -> body (it already contains `fixed_rotation`), so
+                    # rotate the axis out to the parent first; feeding it the
+                    # joint-frame axis directly applies the fixed rotation twice.
+                    # Invisible unless a joint has BOTH a rotated frame and a slide
+                    # -- see the `custom_multiaxis` validation model.
+                    axis_body = local_rotation @ (
+                        jnp.asarray(body_spec["fixed_rotation"], dtype=float_dtype).T
+                        @ axes[joint_index])
                     column    = jnp.vstack([jnp.zeros((3, 1), dtype=float_dtype), axis_body[:, None]])
                 else:
                     column = jnp.zeros((6, 1), dtype=float_dtype)
                 subspace_columns.append(column)
-                v_k     = column * qd_body[joint_index]
+
+            # Accumulate the velocity-product bias along the *physical* chain, not
+            # the order the axes happen to be declared in. biosym places a body's
+            # origin with its slides and only then applies its hinges (see
+            # build_reference_frames in model.py), so every slide sits closer to the
+            # parent than every hinge regardless of listing order. OpenSim's
+            # SpatialTransform declares rotations first, so list order is the
+            # reverse of the physical one, and c_joint comes out wrong for any joint
+            # carrying both -- a walker knee, or ground_pelvis with a rotated frame.
+            chain_order = (
+                [k for k in range(dof) if joint_type_row[k] == SLIDE_JOINT]
+                + [k for k in range(dof) if joint_type_row[k] != SLIDE_JOINT]
+            )
+            for joint_index in chain_order:
+                v_k = subspace_columns[joint_index] * qd_body[joint_index]
                 c_joint = c_joint + _spatial_cross_motion(v_previous, v_k)
                 v_joint = v_joint + v_k
                 v_previous = v_previous + v_k
@@ -964,6 +1245,10 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             else:
                 v_parent          = v_list[parent_index]
                 absolute_rotation = local_rotation @ abs_rotation_list[parent_index]
+
+            if contact_callback is not None:
+                abs_position_list.append(_absolute_position(
+                    parent_index, translation_parent, abs_position_list, abs_rotation_list))
 
             translation_col = translation_parent[:, None]
             v_body = _transform_motion(local_rotation, translation_col, v_parent) + v_joint
@@ -999,13 +1284,29 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             Ibody_vw_list.append(i_vw)
             Ibody_vv_list.append(i_vv)
 
+        # ── Contact, from the kinematics just computed ───────────────────────
+        # Must mirror _run_aba_core exactly: this residual is what the custom
+        # JVP differentiates, so contact here and there have to be the same
+        # force or the tangent disagrees with its own primal.
+        if contact_callback is not None:
+            _subtract_contact_wrenches(
+                p_bias_list, abs_rotation_list,
+                *contact_callback(abs_rotation_list, abs_position_list, v_list, constants),
+                contact_body_slots)
+
         # ── Pass 2: Forward accelerations with prescribed q̈ ──────────────────
         a_ground = jnp.vstack([jnp.zeros((3, 1), dtype=float_dtype), gravity_sign * constants[g_indices][:, None]])
         a_list = []
         for body_index, body_spec in enumerate(body_specs):
             parent_index = body_spec["parent"]
             parent_accel = a_ground if parent_index == -1 else a_list[parent_index]
-            qdd_body = qdd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)][:, None]
+            # Chain rule to second order: theta'' = p'(q) qdd + p''(q) qd^2.
+            # Omitting this leaves gravity and Coriolis correct (they never touch
+            # qdd) while silently corrupting the inertial term. The p'' term is
+            # zero for an affine map, which is how it stayed hidden.
+            _qdd_drv = qdd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            qdd_body = (dpoly_list[body_index] * _qdd_drv
+                        + ddpoly_list[body_index] * qd_driver_list[body_index] ** 2)[:, None]
             a_body = (
                 _transform_motion(rotation_list[body_index], translation_list[body_index], parent_accel)
                 + c_list[body_index]
@@ -1028,8 +1329,18 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
             f_i = f_list[body_index]
             # τ_i = S_i^T · f_i   (project spatial force to joint torques)
             tau_i = subspace_list[body_index].T @ f_i      # shape (dof, 1)
+            # Accumulate rather than assign: a driven joint's qd_index points at its
+            # *driver's* coordinate, and its generalized force reaches that
+            # coordinate through the same Jacobian its motion does --
+            # dtheta_j/dq_driver = p'(q_driver). That is a function of the state,
+            # not a constant, so it is read from pass 1 rather than baked in.
+            # Free joints have p' = 1 and each own a unique index, and tau_rnea
+            # starts at zero, so adding is equivalent to setting and order does
+            # not matter.
+            _jacobian = dpoly_list[body_index]
             for joint_index, qd_index in enumerate(body_spec["qd_indices"]):
-                tau_rnea = tau_rnea.at[qd_index].set(tau_i[joint_index, 0])
+                tau_rnea = tau_rnea.at[qd_index].add(
+                    _jacobian[joint_index] * tau_i[joint_index, 0])
             # Propagate spatial force to parent
             parent_index = body_spec["parent"]
             if parent_index != -1:
@@ -1052,7 +1363,11 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
         consts_no_g = consts_jax.at[g_indices].set(0.0)
         zeros_qd    = jnp.zeros((n_qd,), dtype=float_dtype)
         zeros_ext   = jnp.zeros((n_ext,), dtype=float_dtype)
-        return _run_aba_core(q, zeros_qd, v, zeros_ext, consts_no_g)
+        # with_contact=False: this is M^-1 applied to a vector, so every force
+        # term must be off. Contact is configuration-dependent, not inertial,
+        # and including it here would silently make the JVP's linear solve use
+        # something that is not the mass matrix.
+        return _run_aba_core(q, zeros_qd, v, zeros_ext, consts_no_g, with_contact=False)
 
     @jax.custom_jvp
     def run_aba(q, qd, tau_ctrl, ext_input, constants):
@@ -1093,9 +1408,20 @@ def get_aba_jax_model(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
     return run_aba
 
 
-def get_aba_biosym(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravity_sign=-1.0):
-    """Return a biosym-compatible ABA function."""
-    aba_fn = get_aba_jax_model(model, regularization=regularization, gravity_sign=gravity_sign)
+def get_aba_biosym(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravity_sign=-1.0,
+                   fuse_contact=False):
+    """Return a biosym-compatible ABA function.
+
+    With `fuse_contact=True` ground contact is computed inside the recursion,
+    from its own kinematics, and added to whatever `states.ext_forces` carries --
+    so a forward simulation need not evaluate the contact model separately and
+    feed it back in.
+    """
+    contact_callback, contact_body_slots = (
+        build_contact_hook(model) if fuse_contact else (None, None))
+    aba_fn = get_aba_jax_model(model, regularization=regularization, gravity_sign=gravity_sign,
+                               contact_callback=contact_callback,
+                               contact_body_slots=contact_body_slots)
     _n_ext = model.ext_forces.n + model.ext_torques.n
 
     def aba_biosym(states, constants, model):
@@ -1144,13 +1470,39 @@ def qddot_step_biosym(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
     return qddot_biosym
 
 
-def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
+def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
+                       contact_callback=None, contact_body_slots=None):
     """Return a pure-JAX Recursive Newton-Euler Algorithm (RNEA) kernel for the model.
 
     Returns a function rnea(q, qd, qdd, ext_input, constants) -> tau_rnea of shape (n_qd,).
+
+    contact_callback : callable, optional
+        `f(rotations, positions, velocities, constants) -> (forces, moments)`,
+        called once after the kinematics sweep with this recursion's own
+        per-body R(body<-ground), absolute position and spatial velocity, and
+        returning ground-frame wrenches per contact slot (moments about each
+        body's origin) -- i.e. `BaseContact.forward_from_kinematics`.
+
+        This exists because the alternative is to compute contact-point
+        kinematics *again*, symbolically: the contact model's lambdified SymPy
+        expressions re-derive each point's full forward kinematics, which on a 3D
+        model dominates everything else an OCP compiles and differentiates
+        (EXPERIMENTS.md 3.4 -- 15-43x compile and 120-150x Jacobian, and flat
+        rather than linear in contact-point count). The kinematics are already
+        here; this hands them over.
+
+        Note this is NOT `ext_force_callback` above, which is invoked outside
+        this function with only (q, qd, constants, ext_input) and would
+        therefore have to redo its own FK -- the very thing being avoided.
+    contact_body_slots : array of int, optional
+        Per body, its index into the contact model's per-body output, or -1 for
+        bodies contact never touches. Required with contact_callback.
     """
     if jax is None:
         raise ImportError("JAX is required for get_rnea_jax_model")
+
+    if contact_callback is not None and contact_body_slots is None:
+        raise ValueError("contact_callback requires contact_body_slots")
 
     runtime_model = _build_runtime_model(model)
     body_specs = runtime_model["body_specs"]
@@ -1175,6 +1527,9 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
         ext_pad = jnp.concatenate([ext_forces_conc[:n_ext], jnp.zeros((1,), dtype=float_dtype)])
 
         # ── Pass 1: Forward kinematics ───────────────────────────────────────
+        dpoly_list        = []  # p'(q_driver) per joint, the driven-joint Jacobian
+        ddpoly_list       = []  # p''(q_driver), for the acceleration chain rule
+        qd_driver_list    = []
         v_list            = []
         c_list            = []
         p_bias_list       = []  # v_i × (I_i v_i) − f_ext_i
@@ -1182,6 +1537,12 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
         translation_list  = []
         subspace_list     = []
         abs_rotation_list = []
+        # Absolute body positions are accumulated ONLY when contact asks for
+        # them. This loop is unrolled at trace time, so the guard below keeps
+        # the extra matmul out of the graph entirely on the ordinary path --
+        # plain RNEA emits exactly the HLO it did before this hook existed, and
+        # the OpenSim-comparison tests cannot drift because of it.
+        abs_position_list = []
         Ibody_ww_list     = []
         Ibody_wv_list     = []
         Ibody_vw_list     = []
@@ -1189,8 +1550,17 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
 
         for body_index, body_spec in enumerate(body_specs):
             dof = body_spec["dof"]
-            q_body  = q_pad[jnp.asarray(body_spec["q_indices"],   dtype=jnp.int32)]
-            qd_body = qd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            # See the ABA sweep: driven joints map through their driver's coordinate.
+            _poly   = jnp.asarray(body_spec["joint_polys"], dtype=float_dtype)
+            _q_drv  = q_pad[jnp.asarray(body_spec["q_indices"],   dtype=jnp.int32)]
+            _qd_drv = qd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            q_body, _dpoly, _ddpoly = _poly_and_derivatives(_poly, _q_drv)
+            qd_body = _dpoly * _qd_drv
+            # Pass 2 needs the Jacobian and its derivative again, for the
+            # acceleration chain rule and for projecting tau back onto the driver.
+            dpoly_list.append(_dpoly)
+            ddpoly_list.append(_ddpoly)
+            qd_driver_list.append(_qd_drv)
             mass       = constants[body_spec["mass_index"]]
             inertia_cm = _inertia_matrix_from_vector(constants[jnp.asarray(body_spec["inertia_indices"], dtype=jnp.int32)])
             com        = constants[jnp.asarray(body_spec["com_indices"],    dtype=jnp.int32)]
@@ -1198,13 +1568,23 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
             axes           = jnp.asarray(body_spec["joint_axes"],  dtype=float_dtype)
             joint_type_row = body_spec["joint_types"]
 
-            local_rotation  = identity3
+            # Start from the joint frame's fixed rotation rather than identity: each
+            # hinge left-multiplies, giving R_child<-parent = R_jn ... R_j1 R_fixed,
+            # i.e. the joint rotations act on axes already expressed in the joint
+            # frame. Identity here silently mislocates every descendant of a rotated
+            # joint frame.
+            local_rotation  = jnp.asarray(body_spec["fixed_rotation"], dtype=float_dtype)
             hinge_rotations = []
             for joint_index in range(dof):
                 joint_type = joint_type_row[joint_index]
                 axis = axes[joint_index]
                 if joint_type == SLIDE_JOINT:
-                    translation_parent = translation_parent + axis * q_body[joint_index]
+                    # `translation_parent` is a parent-frame quantity (that is what
+                    # _transform_motion assumes), but a slide axis is expressed in the
+                    # joint frame -- rotate it back out before adding.
+                    axis_in_parent = jnp.asarray(
+                        body_spec["fixed_rotation"], dtype=float_dtype).T @ axis
+                    translation_parent = translation_parent + axis_in_parent * q_body[joint_index]
                     hinge_rotations.append(identity3)
                 elif joint_type == HINGE_JOINT:
                     passive_rotation = _passive_rotation(axis, q_body[joint_index], float_dtype)
@@ -1229,12 +1609,35 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
                 if joint_type == HINGE_JOINT:
                     column = jnp.vstack([hinge_axes_in_body[joint_index][:, None], jnp.zeros((3, 1), dtype=float_dtype)])
                 elif joint_type == SLIDE_JOINT:
-                    axis_body = local_rotation @ axes[joint_index]
+                    # The slide axis is a joint-frame quantity, but this column
+                    # must be expressed in the body frame. `local_rotation` maps
+                    # parent -> body (it already contains `fixed_rotation`), so
+                    # rotate the axis out to the parent first; feeding it the
+                    # joint-frame axis directly applies the fixed rotation twice.
+                    # Invisible unless a joint has BOTH a rotated frame and a slide
+                    # -- see the `custom_multiaxis` validation model.
+                    axis_body = local_rotation @ (
+                        jnp.asarray(body_spec["fixed_rotation"], dtype=float_dtype).T
+                        @ axes[joint_index])
                     column    = jnp.vstack([jnp.zeros((3, 1), dtype=float_dtype), axis_body[:, None]])
                 else:
                     column = jnp.zeros((6, 1), dtype=float_dtype)
                 subspace_columns.append(column)
-                v_k     = column * qd_body[joint_index]
+
+            # Accumulate the velocity-product bias along the *physical* chain, not
+            # the order the axes happen to be declared in. biosym places a body's
+            # origin with its slides and only then applies its hinges (see
+            # build_reference_frames in model.py), so every slide sits closer to the
+            # parent than every hinge regardless of listing order. OpenSim's
+            # SpatialTransform declares rotations first, so list order is the
+            # reverse of the physical one, and c_joint comes out wrong for any joint
+            # carrying both -- a walker knee, or ground_pelvis with a rotated frame.
+            chain_order = (
+                [k for k in range(dof) if joint_type_row[k] == SLIDE_JOINT]
+                + [k for k in range(dof) if joint_type_row[k] != SLIDE_JOINT]
+            )
+            for joint_index in chain_order:
+                v_k = subspace_columns[joint_index] * qd_body[joint_index]
                 c_joint = c_joint + _spatial_cross_motion(v_previous, v_k)
                 v_joint = v_joint + v_k
                 v_previous = v_previous + v_k
@@ -1248,6 +1651,11 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
             else:
                 v_parent          = v_list[parent_index]
                 absolute_rotation = local_rotation @ abs_rotation_list[parent_index]
+
+            if contact_callback is not None:
+                abs_position_list.append(_absolute_position(
+                    parent_index, translation_parent,
+                    abs_position_list, abs_rotation_list))
 
             translation_col = translation_parent[:, None]
             v_body = _transform_motion(local_rotation, translation_col, v_parent) + v_joint
@@ -1283,13 +1691,26 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
             Ibody_vw_list.append(i_vw)
             Ibody_vv_list.append(i_vv)
 
+        # ── Contact, from the kinematics just computed ───────────────────────
+        if contact_callback is not None:
+            _subtract_contact_wrenches(
+                p_bias_list, abs_rotation_list,
+                *contact_callback(abs_rotation_list, abs_position_list, v_list, constants),
+                contact_body_slots)
+
         # ── Pass 2: Forward accelerations with prescribed q̈ ──────────────────
         a_ground = jnp.vstack([jnp.zeros((3, 1), dtype=float_dtype), gravity_sign * constants[g_indices][:, None]])
         a_list = []
         for body_index, body_spec in enumerate(body_specs):
             parent_index = body_spec["parent"]
             parent_accel = a_ground if parent_index == -1 else a_list[parent_index]
-            qdd_body = qdd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)][:, None]
+            # Chain rule to second order: theta'' = p'(q) qdd + p''(q) qd^2.
+            # Omitting this leaves gravity and Coriolis correct (they never touch
+            # qdd) while silently corrupting the inertial term. The p'' term is
+            # zero for an affine map, which is how it stayed hidden.
+            _qdd_drv = qdd_pad[jnp.asarray(body_spec["qd_indices"], dtype=jnp.int32)]
+            qdd_body = (dpoly_list[body_index] * _qdd_drv
+                        + ddpoly_list[body_index] * qd_driver_list[body_index] ** 2)[:, None]
             a_body = (
                 _transform_motion(rotation_list[body_index], translation_list[body_index], parent_accel)
                 + c_list[body_index]
@@ -1309,8 +1730,18 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
             body_spec = body_specs[body_index]
             f_i = f_list[body_index]
             tau_i = subspace_list[body_index].T @ f_i      # shape (dof, 1)
+            # Accumulate rather than assign: a driven joint's qd_index points at its
+            # *driver's* coordinate, and its generalized force reaches that
+            # coordinate through the same Jacobian its motion does --
+            # dtheta_j/dq_driver = p'(q_driver). That is a function of the state,
+            # not a constant, so it is read from pass 1 rather than baked in.
+            # Free joints have p' = 1 and each own a unique index, and tau_rnea
+            # starts at zero, so adding is equivalent to setting and order does
+            # not matter.
+            _jacobian = dpoly_list[body_index]
             for joint_index, qd_index in enumerate(body_spec["qd_indices"]):
-                tau_rnea = tau_rnea.at[qd_index].set(tau_i[joint_index, 0])
+                tau_rnea = tau_rnea.at[qd_index].add(
+                    _jacobian[joint_index] * tau_i[joint_index, 0])
             parent_index = body_spec["parent"]
             if parent_index != -1:
                 f_list[parent_index] = f_list[parent_index] + _transform_force_transpose(
@@ -1330,9 +1761,51 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None):
     return run_rnea
 
 
-def get_rnea_biosym(model, *, gravity_sign=-1.0):
-    """Return a biosym-compatible RNEA function."""
-    rnea_fn = get_rnea_jax_model(model, gravity_sign=gravity_sign)
+def build_contact_hook(model):
+    """Wire a model's ground-contact law into the recursion as a contact callback.
+
+    Returns `(callback, body_slots)` for get_rnea_jax_model / get_aba_jax_model,
+    or `(None, None)` when the model has no contact model to fuse.
+
+    `body_slots` maps each body of the recursion onto its index in the contact
+    model's per-body output, -1 where contact never touches it. Both orderings
+    derive from `model.rigid_bodies`, so they line up by construction.
+    """
+    gc_model = getattr(model, "gc_model", None)
+    if gc_model is None:
+        return None, None
+
+    # The recursion's own body ordering, which is NOT model.rigid_bodies' --
+    # _build_runtime_model orders parents before children. Both the spec's body
+    # indices and the slot map below must be built against this one.
+    body_keys = [spec["name"] for spec in _build_runtime_model(model)["body_specs"]]
+
+    spec = gc_model.kinematics_spec(model, body_keys)
+    slots = np.full(len(body_keys), -1, dtype=int)
+    for name in gc_model.get_bodies():
+        if name in body_keys:
+            slots[body_keys.index(name)] = gc_model._body_index(name)
+
+    def callback(rotations, positions, velocities, constants):
+        return gc_model.forward_from_kinematics(spec, rotations, positions, velocities)
+
+    return callback, slots
+
+
+def get_rnea_biosym(model, *, gravity_sign=-1.0, fuse_contact=False):
+    """Return a biosym-compatible RNEA function.
+
+    With `fuse_contact=True` the model's ground-contact forces are computed
+    inside the recursion, from its own kinematics, and added to whatever
+    `states.ext_forces` already carries -- so `states` need not (and normally
+    does not) hold contact forces on that path. See get_rnea_jax_model's
+    `contact_callback` for why this is worth doing.
+    """
+    contact_callback, contact_body_slots = (
+        build_contact_hook(model) if fuse_contact else (None, None))
+    rnea_fn = get_rnea_jax_model(
+        model, gravity_sign=gravity_sign,
+        contact_callback=contact_callback, contact_body_slots=contact_body_slots)
     _n_accs = model.accs.n
     _n_ext = model.ext_forces.n + model.ext_torques.n
 

@@ -9,19 +9,31 @@ import jax
 import jax.numpy as jnp
 
 def rotation_matrix_xyz(angles, force_2d=False):
-    """Create rotation matrix from body-fixed XYZ Euler angles (in radians).
-    
+    """Create rotation matrix from body-fixed (intrinsic) XYZ Euler angles, in radians.
+
+    Returns `Rx @ Ry @ Rz`, i.e. rotate about the body's own x, then its new y, then
+    its new z. This is the convention both source formats use:
+      * OpenSim `PhysicalOffsetFrame.orientation` -- `SimTK::Rotation` with
+        `BodyRotationSequence, XYZ`;
+      * MuJoCo `euler` under the default `eulerseq="xyz"`.
+
+    Historically this returned `Rz @ Ry @ Rx` while documenting itself as body-fixed
+    XYZ. That is body-fixed *ZYX* (equivalently space-fixed XYZ) and differs from
+    OpenSim by far more than a transpose -- for the ~90 deg joint frames in
+    Rajagopal2016 it put whole limb segments in the wrong place. `rot_mat_to_xyz`
+    was the exact inverse of the wrong convention, so round-tripping hid it.
+
     Parameters
     ----------
     angles : array-like
         [rx, ry, rz] Euler angles in radians
     force_2d : bool, optional
-        If True, only apply X rotation for planar motion. Default is False.
-    
+        If True, only apply Z rotation for planar motion. Default is False.
+
     Returns
     -------
     np.ndarray
-        3x3 rotation matrix
+        3x3 rotation matrix mapping body-frame vectors into the parent frame.
     """
     rx, ry, rz = angles
     
@@ -49,23 +61,30 @@ def rotation_matrix_xyz(angles, force_2d=False):
     if force_2d:
         # For 2D planar model in XY plane, only use Z rotation
         return Rz
-    
-    # Body-fixed XYZ: R = Rz * Ry * Rx
-    return Rz @ Ry @ Rx
+
+    # Body-fixed (intrinsic) XYZ: R = Rx * Ry * Rz
+    return Rx @ Ry @ Rz
 
 def rot_mat_to_xyz(R):
-    """Extracts intrinsic Body-Fixed X-Y-Z Euler angles from a rotation matrix.
-    Inverse of the rotation_matrix_xyz"""
-    ry = np.arcsin(np.clip(-R[2, 0], -1.0, 1.0))
-    
-    # Handle Gimbal Lock edge cases
-    if np.abs(np.abs(ry) - np.pi/2) < 1e-6:
+    """Extract body-fixed (intrinsic) XYZ Euler angles from a rotation matrix.
+
+    Exact inverse of `rotation_matrix_xyz`. For R = Rx(a) Ry(b) Rz(c):
+        R[0, 2] =  sin(b)
+        R[0, 0] =  cos(b) cos(c),  R[0, 1] = -cos(b) sin(c)
+        R[1, 2] = -sin(a) cos(b),  R[2, 2] =  cos(a) cos(b)
+    """
+    ry = np.arcsin(np.clip(R[0, 2], -1.0, 1.0))
+
+    # Gimbal lock: cos(ry) == 0, so only (rx - rz) or (rx + rz) is determined.
+    # Fix rx = 0 and put the whole rotation into rz, as the previous
+    # implementation did for its own convention.
+    if np.abs(np.abs(R[0, 2]) - 1.0) < 1e-6:
         rx = 0.0
-        rz = np.sign(ry) * np.arctan2(R[0, 1], R[0, 2])
+        rz = np.arctan2(-R[1, 0], R[1, 1])
     else:
-        rx = np.arctan2(R[2, 1], R[2, 2])
-        rz = np.arctan2(R[1, 0], R[0, 0])
-        
+        rx = np.arctan2(-R[1, 2], R[2, 2])
+        rz = np.arctan2(-R[0, 1], R[0, 0])
+
     return np.array([rx, ry, rz])
 
 def rotate_xy(arr, *, angle_deg=None, angle_rad=None, x_col=0, y_col=1, copy=True):

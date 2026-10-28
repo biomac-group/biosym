@@ -15,6 +15,16 @@
 
   See sliding_contact_gait2d.py for the SlidingHuntCrossley class that parses
   this file (registered under type="huntcrossley_sliding").
+
+  NOTE on `stiffness`, since the name is shared with the built-in Hunt-Crossley
+  law but the meaning is not. SlidingHuntCrossley is a standalone BaseContact
+  with no sphere geometry -- its contact point slides along the foot -- so it
+  uses this number directly as the coefficient of x^1.5 (N/m^1.5). The built-in
+  `huntcrossley` law takes OpenSim's plane-strain modulus E* (N/m^2) instead and
+  derives its coefficient from E* and the sphere radius, which for E* = 1e6 and
+  R = 0.032 m gives 8.43e4 rather than 1e6. The two conventions are stated
+  explicitly here so nobody copies a value across and quietly changes their
+  ground stiffness by 12x.
 -->
 <ground_contact_model type="huntcrossley_sliding"
   stiffness="1e6" dissipation="2.0"
