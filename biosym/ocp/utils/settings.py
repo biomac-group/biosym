@@ -6,6 +6,12 @@ import numpy as np
 import jax.numpy as jnp
 from biosym.utils import states
 
+# Half-width of the band used to pin a coordinate (bounds.fix), in the
+# coordinate's own unit: 1e-4 rad = 0.0057 deg.
+FIX_TOL = 1e-4
+# Half-width of the band pinning node 0's forward translation, in metres.
+ORIGIN_TOL = 1e-6
+
 
 def flat_model_to_states(model, v, states_template=None):
     q_len = model.coordinates.n
@@ -229,10 +235,80 @@ def process_collocation_settings(model, settings):
             )
             settings["bounds"][section] = settings["bounds"][section].replace(qd=qd_val)
 
-    if settings["bounds"]["start_at_origin"]:
-        q_min = settings["bounds"]["min"].q.at[0, 0].set(0)
+    # ------------------------------------------------------------------
+    # start_at_origin: pin node 0's forward translation at zero. Opt-in.
+    # Forward position is a pure null direction: shifting the whole solution
+    # along x changes no objective and no constraint. periodicity excludes it
+    # (it must be free to advance), so without a pin the problem has an
+    # exactly flat direction. Only node 0 is pinned; later nodes stay free.
+    # Accepted values:
+    #   false / absent   nothing is pinned (unchanged behaviour)
+    #   true             pin the unique coordinate whose name ends in "_tx"
+    #   "<coordinate>"   pin that coordinate, with or without the "q_" prefix,
+    #                    for models that name their forward translation
+    #                    differently
+    # If the coordinate cannot be identified, a warning is printed and nothing
+    # is pinned, so models without a forward translation still run.
+    # ------------------------------------------------------------------
+    origin = settings["bounds"].get("start_at_origin", False)
+    if origin:
+        coord_names = list(model.coordinates.names)
+        if isinstance(origin, str):
+            name = origin if origin.startswith("q_") else f"q_{origin}"
+            found = [coord_names.index(name)] if name in coord_names else []
+            wanted = f"'{name}'"
+        else:
+            found = [i for i, n in enumerate(coord_names) if n.endswith("_tx")]
+            wanted = "a unique coordinate ending in '_tx'"
+        if len(found) == 1:
+            i = found[0]
+            q_min = settings["bounds"]["min"].q.at[0, i].set(-ORIGIN_TOL)
+            q_max = settings["bounds"]["max"].q.at[0, i].set(ORIGIN_TOL)
+            settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
+            settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
+            print(f"bounds.start_at_origin: {coord_names[i]} pinned at 0 at node 0")
+        else:
+            print(f"bounds.start_at_origin: WARNING, could not find {wanted} "
+                  f"(matches: {[coord_names[k] for k in found]}); nothing "
+                  "pinned. Give the coordinate name explicitly, e.g. "
+                  "start_at_origin: pelvis_tx")
+
+    # ------------------------------------------------------------------
+    # fix: per-coordinate pinning, at every node.
+    # Independent of start_at_origin. (It previously sat inside that branch,
+    # so any setup with start_at_origin: false -- the standing problem --
+    # silently ignored `fix`.)
+    # This exists to remove degrees of freedom whose determinant is not
+    # mechanical. A neck angle is set by gaze, a tail by balance or signalling;
+    # no cost built from joint torques and contact forces can predict either,
+    # so leaving them free lets a term that has no business deciding them decide 
+    # them anyway, and that error then propagates into the limbs through the 
+    # shared equilibrium. Pinning is the smaller commitment.
+    # ------------------------------------------------------------------
+    fix = settings["bounds"].get("fix") or {}
+    if fix:
+        coord_names = list(model.coordinates.names)
+        q_min = settings["bounds"]["min"].q
+        q_max = settings["bounds"]["max"].q
+        for key, value in fix.items():
+            bio = key if key.startswith("q_") else f"q_{key}"
+            if bio not in coord_names:
+                raise ValueError(
+                    f"bounds.fix: '{bio}' is not a coordinate of this model. "
+                    f"Available: {coord_names}")
+            i = coord_names.index(bio)
+            val = float(value)
+            lo, hi = float(jnp.min(q_min[:, i])), float(jnp.max(q_max[:, i]))
+            if not lo - 1e-9 <= val <= hi + 1e-9:
+                raise ValueError(
+                    f"bounds.fix: {bio} = {val} lies outside the model range "
+                    f"[{lo}, {hi}].")
+            # A narrow band rather than an exact equality: IPOPT's barrier
+            # needs an interior to push off.
+            q_min = q_min.at[:, i].set(val - FIX_TOL)
+            q_max = q_max.at[:, i].set(val + FIX_TOL)
+            print(f"bounds.fix: {bio} pinned at {val}")
         settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
-        q_max = settings["bounds"]["max"].q.at[0, 0].set(0)
         settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
 
     if model.actuator_model.get_n_states() > 0:

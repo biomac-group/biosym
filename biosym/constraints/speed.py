@@ -43,7 +43,7 @@ class Constraint(BaseConstraint):
         Override with `args: {coordinate: <name>}` on the discretization block.
         """
         names = [n[2:] if n.startswith("q_") else n for n in self.model.coordinates.names]
-        requested = self.args.get("coordinate")
+        requested = self.args.get("coordinate") or self.args.get("speed_coordinate")
         candidates = (requested,) if requested else self.FORWARD_COORDINATE_CANDIDATES
         for candidate in candidates:
             if candidate in names:

@@ -197,13 +197,13 @@ def test_contact_body_indices_follow_the_recursions_ordering(contact_model):
 
     assert len(slots) == len(body_order)
 
-    # Every contact feature's body index must name that feature's actual body.
-    for i, feature in enumerate(spec["features"]):
-        resolved = body_order[int(spec["feature_body"][i])]
-        assert resolved == feature.parent_body, (
-            f"{name}: feature '{feature.name}' resolved to body '{resolved}' but "
-            f"rides on '{feature.parent_body}' -- the spec was built against a "
-            "different body ordering than the recursion uses"
+    # Every body the contact model knows must resolve to the caller's body of the
+    # same name.
+    for kin_index, name_ in enumerate(model.gc_model._kin.body_names):
+        resolved = body_order[int(spec["caller_index"][kin_index])]
+        assert resolved == name_, (
+            f"{name}: contact-model body '{name_}' resolved to '{resolved}' -- the "
+            "spec was built against a different body ordering than the recursion uses"
         )
 
     # And every slot must point back at the same body from the other direction.

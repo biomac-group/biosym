@@ -2,10 +2,37 @@
 Abstract base class for contact force laws.
 
 A "contact" (a force law such as Hunt-Crossley) takes a set of geometry
-pairs and turns each pair's penetration -- reported by the geometries via
-BaseGeometry.penetration() -- into a contact force. It owns the physics of
-response (stiffness, damping, friction) but none of the kinematics or overlap
-math, which live on the geometries.
+pairs and turns each pair's penetration -- reported by the penetration rules
+registered by the geometries (see base_geometry.register_penetration) -- into
+a contact force. It owns the physics of response (stiffness, damping,
+friction) but none of the overlap math, which lives with the geometries.
+
+Everything is evaluated numerically in JAX, for all pairs at once:
+
+  1. one pass over the body tree gives every body's rotation and origin
+     (body_kinematics.BodyKinematics);
+  2. every geometry's position (and plane normal) is its body's origin plus
+     the body rotation times its fixed local offset (normal); velocities are
+     J(q) qd, obtained with jax.jvp of the positions along qd;
+  3. the penetration rules act on arrays holding all pairs of one type;
+  4. the force law (subclass _pair_force) acts on those arrays.
+
+So the compiled code grows with the number of bodies, not with the number of
+contact geometries. (The former implementation built one symbolic SymPy
+expression per geometry and lambdified them, which made every contact
+geometry add to the compile time of every function using contact forces.)
+
+Interfaces kept from the symbolic implementation, with the same signatures
+and row orders, so no caller has to change:
+  force_fn(*s_flat, *c_flat) -> (n_contrib, 3) force of each contribution
+  pos_fn(*s_flat, *c_flat)   -> (n_contrib, 3) its geometry reference point
+  app_fn(*s_flat, *c_flat)   -> (n_contrib, 3) the point the force acts at
+  kin_fn(*s_flat, *c_flat)   -> (n_pairs, 6)   [tangential velocity | normal]
+  depth_fn(*s_flat, *c_flat) -> (n_pairs,)     penetration depth (+ = penetrating)
+s_flat / c_flat are states.filter('model').flatten() and
+constants.filter('model').flatten(), i.e. the model._symbols order.
+Contributions are ordered pair by pair: the pair's feature, then its `other`
+unless that is the ground.
 
 See biosym.model.contact.base_geometry.BaseGeometry for the geometry side.
 """
@@ -15,32 +42,13 @@ from abc import ABC, abstractmethod
 import jax
 import jax.numpy as jnp
 import numpy as np
-import sympy
 
 
-def sqrt(x):
-    """Square root that works on both SymPy expressions and JAX values.
-
-    A force law's `_pair_force` is evaluated twice over: symbolically, when
-    `process_eom` lambdifies it, and numerically, when `forward_from_kinematics`
-    runs it on values coming out of the RNEA recursion. The formulas are
-    otherwise backend-agnostic already -- `.dot()`, arithmetic and broadcasting
-    all behave the same on a `sympy.Matrix` and a `jnp` array -- so this one
-    dispatch is what lets both paths share a single implementation of the
-    physics rather than keeping two copies in step by hand.
-
-    That matters more than it looks: a second, hand-written copy of a force law
-    that silently drifts from the first is exactly the failure mode this
-    codebase has paid for repeatedly.
-    """
-    # Dispatch on SymPy rather than on JAX: "is this a sympy object" is a stable
-    # question, whereas the set of things JAX accepts (arrays, tracers, numpy
-    # scalars, plain floats) is open-ended and would need revisiting.
-    if isinstance(x, sympy.Basic):
-        return sympy.sqrt(x)
-    return jnp.sqrt(x)
 
 from biosym.utils.useful_functions import rotation_matrix_xyz
+
+from biosym.model.contact.base_geometry import get_penetration_rule
+from biosym.model.contact.body_kinematics import BodyKinematics
 
 
 class BaseContact(ABC):
@@ -57,6 +65,13 @@ class BaseContact(ABC):
         All pairs share this instance's force parameters -- pairs needing
         different parameters belong in separate BaseContact instances, which
         is the contact_parser's call.
+    application_point : {"contact", "center"}, optional
+        Where each pair's force is applied, i.e. which point its moment arm
+        is measured to. "contact" (default) uses the contact point reported
+        by the penetration rule, so a tangential (friction) force on a sphere
+        produces its moment about the sphere center. "center" uses the
+        feature's reference point. For a ContactPoint the two differ only by
+        depth/2 along the normal.
 
     Attributes
     ----------
@@ -64,30 +79,28 @@ class BaseContact(ABC):
         As passed in.
     geometries : list of BaseGeometry
         Unique geometries across all pairs, deduplicated by identity in
-        first-seen order. build_kinematics is called once per entry, so a
-        ground half-space shared by twenty spheres is built only once.
+        first-seen order.
     bodies : list of str
         Unique real parent bodies that receive forces, first-seen order,
-        excluding the "ground_frame" (the ground has no body origin /
-        no force slot). This ordering is the contract: get_bodies() reports it
-        and forward() must return per-body forces/moments in the same order.
-
-    Notes
-    -----
-    The structural bookkeeping here (which bodies are involved, building
-    geometry kinematics, summing forces onto bodies) is shared and concrete.
-    Subclasses implement only the force-law-specific methods.
-
-    See Also
-    --------
-    biosym.model.contact.contact_models.contact_springdamper.SpringDamper
-    biosym.model.contact.contact_models.contact_huntcrossley.HuntCrossley
+        excluding the "ground_frame". This ordering is the contract:
+        get_bodies() reports it and forward() returns per-body forces/moments
+        in the same order.
     """
 
-    def __init__(self, pairs, **kwargs):
+    _APPLICATION_POINTS = ("contact", "center")
+
+    def __init__(self, pairs, application_point="contact", **kwargs):
         if not pairs:
             raise ValueError(f"{type(self).__name__} requires at least one contact pair.")
         self.pairs = [tuple(p) for p in pairs]
+
+        application_point = str(application_point).strip().lower()
+        if application_point not in self._APPLICATION_POINTS:
+            raise ValueError(
+                f"{type(self).__name__}: application_point must be one of "
+                f"{self._APPLICATION_POINTS}, got '{application_point}'."
+            )
+        self.application_point = application_point
 
         seen = set()
         self.geometries = []
@@ -108,8 +121,8 @@ class BaseContact(ABC):
     def get_bodies(self):
         """
         Bodies that receive contact forces, in slot order. Called by model.py
-        to size the external-force slots, so its ordering must
-        match forward()'s output ordering.
+        to size the external-force slots, so its ordering must match
+        forward()'s output ordering.
         """
         return list(self.bodies)
 
@@ -125,48 +138,253 @@ class BaseContact(ABC):
         return 0
 
     def _body_index(self, body_name):
-        """Slot index of `body_name` within self.bodies, for building the
-        body_indices arrays _aggregate_to_bodies consumes."""
+        """Slot index of `body_name` within self.bodies."""
         return self.bodies.index(body_name)
 
+    # ------------------------------------------------------------------
+    # Build: static index arrays, once, at process_eom time.
+    # ------------------------------------------------------------------
     def _build_geometries(self, model):
         """
-        Build every unique geometry's symbolic kinematics exactly once.
-        Concrete process_eom calls this first, before reading any pos_expr /
-        normal_expr or calling penetration() (which needs the other geometry's
-        normal_expr already populated). Runs at process_eom time -- the
-        lambdify cost is paid once here, not inside the jitted forward.
+        Record every geometry's placement and build the static index arrays
+        the numeric evaluation uses. Concrete process_eom calls this first.
+        All of it is plain NumPy, baked into the traced functions as
+        constants.
         """
-        for geometry in self.geometries:
-            geometry.build_kinematics(model)
+        self._kin = BodyKinematics(model)
+        for g in self.geometries:
+            g.build_kinematics(model, self._kin)
+            g._owner = self
+
+        nb = self._kin.n_bodies
+        # Ground geometries point at an extra identity/zero "body" slot nb.
+        self._geo_body = np.array(
+            [g.body_index if g.body_index >= 0 else nb for g in self.geometries], dtype=np.int32)
+        self._geo_local = np.stack([np.asarray(g.local_pos, float) for g in self.geometries])
+        self._geo_local_normal = np.stack([np.asarray(g.local_normal, float) for g in self.geometries])
+        self._geo_radius = np.array([g.get_radius() for g in self.geometries], dtype=float)
+
+        where = {id(g): k for k, g in enumerate(self.geometries)}
+        self._pair_f = np.array([where[id(f)] for f, _ in self.pairs], dtype=np.int32)
+        self._pair_o = np.array([where[id(o)] for _, o in self.pairs], dtype=np.int32)
+
+        # Pairs grouped by penetration rule; each group is evaluated as one
+        # batch, then rows are put back in pair order.
+        groups = {}
+        for p, (f, o) in enumerate(self.pairs):
+            key = (type(f).__name__, type(o).__name__)
+            groups.setdefault(key, []).append(p)
+        self._groups = [(get_penetration_rule(*key), np.array(idx, dtype=np.int32))
+                        for key, idx in groups.items()]
+        order = np.concatenate([idx for _, idx in self._groups])
+        self._pair_perm = np.argsort(order).astype(np.int32)
+        self._single_group_in_order = len(self._groups) == 1 and np.array_equal(order, np.arange(len(order)))
+
+        # Contributions, in force_fn row order: each pair's feature (+F), then
+        # its `other` (-F) unless that is the ground (no force slot).
+        c_pair, c_geo, c_sign = [], [], []
+        for p, (f, o) in enumerate(self.pairs):
+            c_pair.append(p); c_geo.append(where[id(f)]); c_sign.append(1.0)
+            if o.parent_body != "ground_frame":
+                c_pair.append(p); c_geo.append(where[id(o)]); c_sign.append(-1.0)
+        self._contrib_pair = np.array(c_pair, dtype=np.int32)
+        self._contrib_geo = np.array(c_geo, dtype=np.int32)
+        self._contrib_sign = np.array(c_sign, dtype=float)
+        self._contrib_body_slot = np.array(
+            [self._body_index(self.geometries[g].parent_body) for g in c_geo], dtype=np.int32)
+        # Row of the receiving body's origin (moment arms); BodyKinematics
+        # order is model.rigid_bodies order, the same order run["FK"] uses.
+        self._contrib_fk_idx = np.array([self.geometries[g].body_index for g in c_geo], dtype=np.int32)
+
+        # Layout of the flat argument list (model._symbols order) used by
+        # force_fn / pos_fn / app_fn / kin_fn.
+        self._nq = int(model.coordinates.n)
+        self._nqd = int(model.speeds.n)
+        self._n_state_syms = int(model.coordinates.n + model.speeds.n + model.accs.n
+                                 + model.tau.n + model.ext_forces.n + model.ext_torques.n)
+
+    # ------------------------------------------------------------------
+    # Numeric evaluation (pure JAX).
+    # ------------------------------------------------------------------
+    def _geometry_kinematics(self, q, qd, consts):
+        """
+        Positions (n_geo, 3), velocities (n_geo, 3) and normals (n_geo, 3) of
+        every geometry in the ground frame, and the body origins
+        (n_bodies, 3). Velocities are J(q) qd, by forward-mode autodiff of the
+        positions along qd: exact, and no symbolic derivative is needed.
+        """
+        nb = self._kin.n_bodies
+        local = jnp.asarray(self._geo_local, dtype=q.dtype)
+        local_n = jnp.asarray(self._geo_local_normal, dtype=q.dtype)
+
+        def placed(qq):
+            R, p = self._kin.poses(qq, consts)
+            R = jnp.concatenate([R, jnp.eye(3, dtype=qq.dtype)[None]], axis=0)   # ground slot
+            p = jnp.concatenate([p, jnp.zeros((1, 3), dtype=qq.dtype)], axis=0)
+            Rg = R[self._geo_body]
+            pos = p[self._geo_body] + jnp.einsum("gij,gj->gi", Rg, local)
+            nrm = jnp.einsum("gij,gj->gi", Rg, local_n)
+            return pos, nrm, p[:nb]
+
+        (pos, nrm, body_pos), (vel, _, _) = jax.jvp(placed, (q,), (qd,))
+        return pos, vel, nrm, body_pos
+
+    def _pair_penetration(self, pos, vel, nrm):
+        """Standard penetration dict of arrays, one row per pair, pair order."""
+        rad = jnp.asarray(self._geo_radius, dtype=pos.dtype)
+
+        def side(g):
+            return {"pos": pos[g], "vel": vel[g], "normal": nrm[g], "radius": rad[g]}
+
+        pens = [rule(side(self._pair_f[idx]), side(self._pair_o[idx])) for rule, idx in self._groups]
+        if self._single_group_in_order:
+            return pens[0]
+        return {k: jnp.concatenate([p[k] for p in pens], axis=0)[self._pair_perm] for k in pens[0]}
+
+    def _contributions(self, q, qd, consts):
+        """
+        Per-contribution forces F, application points A and geometry
+        reference points P (each (n_contrib, 3)), the body origins, and the
+        penetration dict.
+        """
+        pos, vel, nrm, body_pos = self._geometry_kinematics(q, qd, consts)
+        F, A, P, pen = self._contributions_from_geometry(pos, vel, nrm)
+        return F, A, P, body_pos, pen
+
+    def _contributions_from_geometry(self, pos, vel, nrm):
+        """F, A, P and the penetration dict from geometry positions, velocities
+        and normals (each (n_geo, 3)). Shared by the standalone evaluation above
+        and by forward_from_kinematics, which gets them from RNEA instead."""
+        pen = self._pair_penetration(pos, vel, nrm)
+        f_pair = self._pair_force(pen)                                   # (n_pairs, 3)
+        if self.application_point == "contact":
+            app_pair = pen["contact_point"]
+        else:
+            app_pair = pos[self._pair_f]
+        F = f_pair[self._contrib_pair] * jnp.asarray(self._contrib_sign, dtype=f_pair.dtype)[:, None]
+        A = app_pair[self._contrib_pair]
+        P = pos[self._contrib_geo]
+        return F, A, P, pen
 
     def _aggregate_to_bodies(self, contributions, body_indices):
         """
         Sum per-contribution 3-vectors (forces or moments) onto the bodies,
-        given which body each contribution acts on. Pure JAX (bincount under
-        vmap) and differentiable in `contributions`, so it is safe inside the
-        jitted/differentiated forward.
-
-        Parameters
-        ----------
-        contributions : jax.Array, shape (n, 3)
-        body_indices : array-like of int, shape (n,)
-            Slot index (into self.bodies) for each contribution. Passed in,
-            not stored, so a subclass can list a force and its equal-and-
-            opposite reaction as two contributions aimed at two different
-            bodies -- needed for sphere-sphere, where both bodies move.
+        given which body each contribution acts on.
 
         Returns
         -------
         jax.Array, shape (n_bodies, 3), in self.bodies order.
         """
-        n_bodies = self.get_n_bodies()
-        mapping = jnp.tile(jnp.asarray(body_indices), (3, 1))
+        return jax.ops.segment_sum(contributions, jnp.asarray(body_indices),
+                                   num_segments=self.get_n_bodies())
 
-        def _bincount(idx, weights):
-            return jnp.bincount(idx, weights=weights, length=n_bodies)
+    def forward(self, states, constants, model):
+        """
+        Contact forces and moments per body, global frame, in get_bodies()
+        order. Moments are about each body's origin, where model.py applies
+        the external force. These fill the model's ext_forces / ext_torques
+        slots.
 
-        return jax.vmap(_bincount)(mapping, contributions.T).T
+        model.py registers this as jax.jit(forward) and
+        jax.jit(jax.jacobian(forward)); it is pure JAX.
+        """
+        q = jnp.asarray(states.q)
+        if q.ndim > 1:          # batched over nodes
+            return jax.vmap(lambda s: self.forward(s, constants, model))(states)
+        consts = constants.filter("model").to_array()
+        F, A, _, body_pos, _ = self._contributions(q, jnp.asarray(states.qd), consts)
+        moments = jnp.cross(A - body_pos[self._contrib_fk_idx], F)
+        return (self._aggregate_to_bodies(F, self._contrib_body_slot),
+                self._aggregate_to_bodies(moments, self._contrib_body_slot))
+
+    # ------------------------------------------------------------------
+    # Flat-argument interface (model._symbols order), kept for the callers
+    # written against the lambdified functions: contact_share(_term),
+    # no_slip, horizontal_spacing, manipulability_term, results, plotting.
+    # ------------------------------------------------------------------
+    def _eval_flat(self, which, x):
+        """Evaluate one flat-interface output from the stacked argument vector."""
+        q = x[: self._nq]
+        qd = x[self._nq : self._nq + self._nqd]
+        consts = x[self._n_state_syms :]
+        if which in ("kin", "depth"):
+            pos, vel, nrm, _ = self._geometry_kinematics(q, qd, consts)
+            pen = self._pair_penetration(pos, vel, nrm)
+            if which == "depth":
+                return pen["depth"]
+            return jnp.concatenate([pen["tangential_velocity"], pen["normal"]], axis=1)
+        F, A, P, _, _ = self._contributions(q, qd, consts)
+        return {"force": F, "app": A, "pos": P}[which]
+
+    def _flat_call(self, which, args):
+        try:
+            x = np.asarray(args, dtype=float)      # fails for traced values
+        except Exception:
+            # Called inside a traced (jitted / differentiated) function: inline.
+            return self._eval_flat(which, jnp.stack([jnp.asarray(a) for a in args]))
+        # Called eagerly (results, plotting): one compiled call instead of
+        # hundreds of op-by-op dispatches. The compiled functions are cached
+        # on the instance but not pickled (see __getstate__).
+        cache = self.__dict__.setdefault("_jit_cache", {})
+        if which not in cache:
+            cache[which] = jax.jit(lambda v, _w=which: self._eval_flat(_w, v))
+        return cache[which](jnp.asarray(x))
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_jit_cache", None)
+        return state
+
+    def force_fn(self, *args):
+        """(n_contrib, 3) force of each contribution, ground frame."""
+        return self._flat_call("force", args)
+
+    def pos_fn(self, *args):
+        """(n_contrib, 3) reference point of each contribution's geometry."""
+        return self._flat_call("pos", args)
+
+    def app_fn(self, *args):
+        """(n_contrib, 3) point each contribution's force acts at."""
+        return self._flat_call("app", args)
+
+    def kin_fn(self, *args):
+        """(n_pairs, 6) per pair: [tangential (slip) velocity | contact normal]."""
+        return self._flat_call("kin", args)
+
+    def depth_fn(self, *args):
+        """(n_pairs,) penetration depth of each pair (positive when
+        penetrating, negative = gap), from geometry alone."""
+        return self._flat_call("depth", args)
+
+    def static_normal_force(self, depth):
+        """
+        Normal force (N) of this force law at rest, for given penetration
+        depth(s): zero normal and tangential velocity. Used to translate a
+        force threshold into the equivalent depth threshold for static
+        problems (contact_share, mode "touch"). Shape follows `depth`, (n,).
+        """
+        d = jnp.atleast_1d(jnp.asarray(depth, dtype=float))
+        n = d.shape[0]
+        e = jnp.zeros((n, 3)).at[:, 1].set(1.0)       # any unit normal; magnitude is direction-free
+        pen = {
+            "depth": d,
+            "normal_velocity": jnp.zeros(n),
+            "tangential_velocity": jnp.zeros((n, 3)),
+            "normal": e,
+            "contact_point": jnp.zeros((n, 3)),
+        }
+        return self._pair_force(pen)[:, 1]
+
+    # Per-geometry evaluation, used by BaseGeometry.get_position/get_velocity.
+    def geometry_positions_velocities(self, states, constants):
+        consts = constants.filter("model").to_array()
+        pos, vel, _, _ = self._geometry_kinematics(jnp.asarray(states.q), jnp.asarray(states.qd), consts)
+        return pos, vel
+
+    def geometry_normals(self, states, constants):
+        consts = constants.filter("model").to_array()
+        _, _, nrm, _ = self._geometry_kinematics(jnp.asarray(states.q), jnp.asarray(states.qd), consts)
+        return nrm
 
     def _configure_plot_frame(self, slope_deg):
         """Cache the model-to-global rotation used by contact visualization."""
@@ -219,17 +437,14 @@ class BaseContact(ABC):
         """
         Number of extra states this force law adds to its OWN sub-vector
         (states.gc_model), separate from the main model state vector.
-        _register_contact_model uses this to size default_inputs via
-        np.zeros(get_n_states()). 0 for a memoryless penalty law.
+        0 for a memoryless penalty law.
         """
 
     @abstractmethod
     def get_n_constants(self):
         """
-        Number of extra constants in the OWN sub-vector (constants.gc_model) --
-        e.g. stiffness/damping/friction, if exposed as optimization constants
-        rather than hardcoded into the symbolic force expression. 0 if
-        hardcoded (the simplest first implementation).
+        Number of extra constants in the OWN sub-vector (constants.gc_model).
+        0 if the parameters are hardcoded.
         """
 
     @abstractmethod
@@ -243,56 +458,19 @@ class BaseContact(ABC):
     @abstractmethod
     def process_eom(self, model, **kwargs):
         """
-        Build this force law's symbolic contribution. Called by model.py as
-        gc_model.process_eom(self, body_weight=...), after the sympy model
-        exists.
-
-        Expected algorithm:
-          1. self._build_geometries(model)               -- kinematics, once each
-          2. for each (feature, other) in self.pairs:
-                 pen = feature.penetration(other)         -- the standard dict
-                 turn pen["depth"], pen["normal_velocity"],
-                 pen["tangential_velocity"], pen["normal"] into a 3-vector
-                 force on `feature` (and its reaction on `other`, where that
-                 body moves)
-          3. stack the per-pair force expressions and lambdify once (over
-             model._symbols, plus the gc_model constant symbols if any are exposed),
-             for fast evaluation in forward(). Geometry kinematics are
-             functions of the main model vector; force parameters, if exposed,
-             come from the gc_model constants.
-
-        **kwargs carries options; body_weight (sum of body masses) is passed
-        for parameter scaling, as in the old ContactPoints.
+        Prepare this force law. Called by model.py as
+        gc_model.process_eom(self, body_weight=...), after the model's body
+        tree exists. Expected: set any model-dependent parameters, then call
+        self._build_geometries(model).
         """
 
     @abstractmethod
-    def forward(self, states, constants, model):
+    def _pair_force(self, pen):
         """
-        Evaluate contact forces for the current state, aggregated per body.
-
-        IMPORTANT: model.py registers this as
-            jax.jit(jax.jacobian(partial(forward, model=self)))
-        so forward is differentiated w.r.t. `states` and JIT-compiled. It must
-        be pure JAX: build from jnp / lambdified-JAX expressions only, no
-        Python branching on traced values, no in-place numpy on traced arrays.
-        Static, structure-derived integer index arrays are fine.
-
-        Reads: geometry kinematics via the lambdified expressions over the main
-        model vector (s_flat / c_flat); any exposed force
-        parameters via the contact sub-vector (constants.gc_model).
-
-        Expected algorithm: evaluate the lambdified per-pair forces; form
-        moment arms (geometry position minus its body origin, from
-        model.run["FK"]) and cross with the force; sum to bodies via
-        self._aggregate_to_bodies, dropping ground contributions.
-
-        Returns
-        -------
-        (jax.Array, jax.Array)
-            Forces and moments per body, global frame, in get_bodies() order.
-            These fill the model's ext_forces / ext_torques slots -- the blank
-            symbolic loads _create_eom baked into the EOM. The tuple is
-            differentiated as a pytree by jax.jacobian.
+        Contact force on each pair's feature, (n_pairs, 3), from the
+        penetration dict of arrays (see base_geometry.register_penetration).
+        Pure JAX, batched over pairs. The reaction on a real-body `other` is
+        added by _contributions.
         """
 
     # ------------------------------------------------------------------
@@ -301,10 +479,8 @@ class BaseContact(ABC):
     def kinematics_spec(self, model, body_order):
         """Static description of what forward_from_kinematics needs, built once.
 
-        Resolves, per contact pair, which body the feature rides on, its offset
-        and radius in that body's frame, and the ground plane's point and
-        normal. Nothing here depends on q, so it is plain Python/NumPy and is
-        computed at build time.
+        Maps this contact model's own body ordering (BodyKinematics, i.e.
+        model.rigid_bodies order) to the caller's.
 
         Parameters
         ----------
@@ -321,54 +497,31 @@ class BaseContact(ABC):
             produces a plausible small error (0.1 N m in 734) rather than an
             obvious failure.
         """
-        from biosym.utils import useful_functions as uf
-
         body_keys = list(body_order)
-        features, surfaces = [], []
-        for feature, other in self.pairs:
-            if other.parent_body != "ground_frame":
-                raise NotImplementedError(
-                    f"forward_from_kinematics handles ground-fixed surfaces only, but "
-                    f"'{other.name}' rides on body '{other.parent_body}'. A moving "
-                    "surface (a treadmill belt, a tilting platform) needs its own "
-                    "kinematics passed in; use the symbolic forward() path for it."
-                )
-            features.append(feature)
-            surfaces.append(other)
-
-        plane = surfaces[0]
-        # A ground-fixed half-space has constant position and normal, so they are
-        # built here the same way ContactHalfSpace.build_kinematics does
-        # (OpenSim: outward normal is local -X, rotated by `orientation`) rather
-        # than by evaluating its lambdified symbolic expressions.
-        normal = uf.rotation_matrix_xyz(plane.orientation) @ np.array([-1.0, 0.0, 0.0])
-
-        return {
-            "feature_body": np.array([body_keys.index(f.parent_body) for f in features], dtype=int),
-            "feature_slot": np.array([self._body_index(f.parent_body) for f in features], dtype=int),
-            "offset": np.array([f.pos for f in features], dtype=float),
-            "radius": np.array([float(getattr(f, "radius", 0.0)) for f in features], dtype=float),
-            "plane_pos": np.array(plane.pos, dtype=float),
-            "plane_normal": np.asarray(normal, dtype=float),
-            "features": features,
-        }
+        missing = [n for n in self._kin.body_names if n not in body_keys]
+        if missing:
+            raise ValueError(
+                f"forward_from_kinematics: bodies {missing} of the contact model are "
+                f"not in the caller's body order {body_keys}.")
+        return {"caller_index": np.array([body_keys.index(n) for n in self._kin.body_names], dtype=int)}
 
     def forward_from_kinematics(self, spec, rotations, positions, velocities):
         """Contact forces from forward kinematics the caller already computed.
 
-        The symbolic `forward()` above gets each contact point's position and
-        velocity from a lambdified SymPy expression that re-derives that point's
-        entire forward kinematics. Any caller running a kinematic recursion --
-        RNEA, ABA -- has already computed exactly that, per body, and can hand it
-        over instead:
+        forward() derives every geometry's pose and velocity from this model's
+        own kinematics (_geometry_kinematics). Any caller running a kinematic
+        recursion -- RNEA, ABA -- has already computed exactly that, per body,
+        and can hand it over instead:
 
             pos = p_body + R.T @ r
             vel = R.T @ (v_O + omega x r)
+            nrm = R.T @ n_local
 
-        which is the same quantity as a handful of array operations rather than
-        an unrolled scalar expression graph. On a 3D model that is the difference
-        between a Jacobian that takes minutes to compile and one that takes
-        seconds (EXPERIMENTS.md 3.4).
+        which saves a second kinematics pass inside the differentiated function.
+        On a 3D model that is the difference between a Jacobian that takes
+        minutes to compile and one that takes seconds (EXPERIMENTS.md 3.4). The
+        rest -- penetration rules, force law, application point -- is the shared
+        _contributions_from_geometry, so both paths agree by construction.
 
         Parameters
         ----------
@@ -386,43 +539,30 @@ class BaseContact(ABC):
             frame with moments taken about each body's origin -- the same
             convention forward() returns.
         """
-        plane_pos = jnp.asarray(spec["plane_pos"])
-        plane_normal = jnp.asarray(spec["plane_normal"])
+        order = spec["caller_index"]
+        R = jnp.stack([jnp.asarray(rotations[i]) for i in order])               # (nb, 3, 3)
+        p = jnp.stack([jnp.asarray(positions[i]).reshape(3) for i in order])    # (nb, 3)
+        V = jnp.stack([jnp.asarray(velocities[i]).reshape(6) for i in order])   # (nb, 6)
 
-        forces, moments = [], []
-        for i, feature in enumerate(spec["features"]):
-            body = int(spec["feature_body"][i])
-            rotation = rotations[body]
-            body_pos = positions[body]
-            offset = jnp.asarray(spec["offset"][i])
+        # Ground geometries ride on an extra identity/zero slot, as in
+        # _geometry_kinematics.
+        R = jnp.concatenate([R, jnp.eye(3, dtype=R.dtype)[None]], axis=0)
+        p_ext = jnp.concatenate([p, jnp.zeros((1, 3), dtype=p.dtype)], axis=0)
+        V = jnp.concatenate([V, jnp.zeros((1, 6), dtype=V.dtype)], axis=0)
 
-            omega = velocities[body][0:3, 0]
-            v_origin = velocities[body][3:6, 0]
+        body = self._geo_body
+        local = jnp.asarray(self._geo_local, dtype=p.dtype)
+        local_n = jnp.asarray(self._geo_local_normal, dtype=p.dtype)
+        Rg = R[body]                                      # R(body <- ground)
+        omega, v_origin = V[body][:, 0:3], V[body][:, 3:6]
+        pos = p_ext[body] + jnp.einsum("gji,gj->gi", Rg, local)
+        vel = jnp.einsum("gji,gj->gi", Rg, v_origin + jnp.cross(omega, local))
+        nrm = jnp.einsum("gji,gj->gi", Rg, local_n)
 
-            point_pos = body_pos + rotation.T @ offset
-            point_vel = rotation.T @ (v_origin + jnp.cross(omega, offset))
-
-            # The same decomposition BaseGeometry._penetration_against_plane and
-            # _penetration_decompose perform symbolically. The plane is
-            # ground-fixed, so its own velocity is zero.
-            gap = jnp.dot(point_pos - plane_pos, plane_normal)
-            depth = spec["radius"][i] - gap
-            normal_speed = jnp.dot(point_vel, plane_normal)
-            pen = {
-                "depth": depth,
-                "normal_velocity": -normal_speed,
-                "normal": plane_normal,
-                "tangential_velocity": point_vel - normal_speed * plane_normal,
-            }
-
-            force = self._pair_force(pen, feature)
-            forces.append(force)
-            moments.append(jnp.cross(point_pos - body_pos, force))
-
-        force_stack = jnp.stack(forces)
-        moment_stack = jnp.stack(moments)
-        return (self._aggregate_to_bodies(force_stack, spec["feature_slot"]),
-                self._aggregate_to_bodies(moment_stack, spec["feature_slot"]))
+        F, A, _, _ = self._contributions_from_geometry(pos, vel, nrm)
+        moments = jnp.cross(A - p[self._contrib_fk_idx], F)
+        return (self._aggregate_to_bodies(F, self._contrib_body_slot),
+                self._aggregate_to_bodies(moments, self._contrib_body_slot))
 
     @abstractmethod
     def reset(self):

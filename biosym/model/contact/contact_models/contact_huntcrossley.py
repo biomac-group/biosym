@@ -1,9 +1,8 @@
 
 import jax.numpy as jnp
 import numpy as np
-from sympy import Matrix, lambdify
 
-from biosym.model.contact.base_contact import BaseContact, sqrt
+from biosym.model.contact.base_contact import BaseContact
 
 
 def hertz_coefficient(plane_strain_modulus, radius):
@@ -82,28 +81,38 @@ class HuntCrossley(BaseContact):
     github.com/KULeuvenNeuromechanics/PredSim), the contact formulation
     Afschrift et al. 2025 builds on, whose sphere radius is 0.032 m.
 
-    Parameters are hardcoded into the symbolic expression, so this law adds no
-    states and no constants to the optimization.
+    Application point: by default (application_point="contact", see
+    BaseContact) the force acts at the contact point reported by the
+    penetration rule -- for a sphere on a plane, midway into the overlap
+    below the sphere center -- so friction produces a moment r x F_t about
+    the center, as in OpenSim's HuntCrossleyForce. application_point="center"
+    restores the old behaviour (force at the sphere center).
+
+    Parameters are hardcoded (plain floats in the force formula), so this law
+    adds no states and no constants to the optimization.
     """
 
     def __init__(self, pairs, stiffness, dissipation,
                  static_friction, dynamic_friction, viscous_friction,
-                 transition_velocity=0.01, eps_depth=1e-4, eps_diss=5e-2,
-                 grad_bias=1e-1, **kwargs):
+                 transition_velocity=0.01, eps_depth=None, eps_diss=5e-2,
+                 grad_bias=None, **kwargs):
         super().__init__(pairs, **kwargs)
         # The plane-strain modulus E* (N/m^2), as OpenSim stores it. The
         # per-sphere Hertz coefficient is derived from it below; see
         # hertz_coefficient().
         self.plane_strain_modulus = float(stiffness)
         self._require_radii()
+        # Per-pair Hertz coefficient (n_pairs,): C scales with sqrt(R) and a model
+        # may mix radii, so it is evaluated per feature, in pair order.
+        self.k = np.array([self._coefficient(feature) for feature, _ in self.pairs])
         self.c = float(dissipation)
         self.us = float(static_friction)
         self.ud = float(dynamic_friction)
         self.uv = float(viscous_friction)
         self.v_t = float(transition_velocity)
-        self.eps_depth = float(eps_depth)
+        self.eps_depth = eps_depth if eps_depth is None else float(eps_depth)
         self.eps_diss = float(eps_diss)
-        self.grad_bias = float(grad_bias)
+        self.grad_bias = grad_bias if grad_bias is None else float(grad_bias)
 
     def _require_radii(self):
         """Reject any feature geometry without a positive radius.
@@ -160,26 +169,19 @@ class HuntCrossley(BaseContact):
         return []
 
     # ------------------------------------------------------------------
-    # The Hunt-Crossley per-pair force formula.
+    # The Hunt-Crossley force formula, batched over pairs (pure JAX).
     # ------------------------------------------------------------------
-    def _pair_force(self, pen, feature):
-        """Contact force on `feature`, from one penetration dict.
-
-        Evaluated on SymPy expressions by process_eom (giving a (3, 1) Matrix)
-        and on JAX values by BaseContact.forward_from_kinematics (giving a (3,)
-        array) -- one implementation, two backends, which is why `sqrt` is the
-        dispatching one from base_contact. The reaction on `other` is added by
-        process_eom.
-
-        `feature` supplies the radius the Hertz coefficient depends on.
-        """
-        x = pen["depth"]
-        xdot = pen["normal_velocity"]
-        normal = pen["normal"]               # (3, 1) outward unit normal
-        vt = pen["tangential_velocity"]      # (3, 1) slip velocity
+    def _pair_force(self, pen):
+        """(n_pairs, 3) contact force on each pair's feature, from the
+        penetration dict of arrays. The reaction on a real-body `other` is
+        added by BaseContact._contributions."""
+        x = pen["depth"]                     # (n,)   penetration depth
+        xdot = pen["normal_velocity"]        # (n,)   its rate
+        normal = pen["normal"]               # (n, 3) outward unit normal
+        vt = pen["tangential_velocity"]      # (n, 3) slip velocity
 
         # Smooth positive depth: ~x when penetrating, ~0 when clear.
-        x_pos = 0.5 * (sqrt(x ** 2 + self.eps_depth ** 2) + x)
+        x_pos = 0.5 * (jnp.sqrt(x ** 2 + self.eps_depth ** 2) + x)
 
         # Hertzian elastic term with Hunt-Crossley dissipation, plus a small
         # bias linear in raw (unsmoothed) depth so a nonzero gradient toward
@@ -189,71 +191,44 @@ class HuntCrossley(BaseContact):
         # (xdot very negative) can't flip f_n attractive -- unclamped, this is
         # a known Hunt-Crossley non-negativity issue that shows up as jitter.
         diss = 1 + 1.5 * self.c * xdot
-        diss_pos = 0.5 * (sqrt(diss ** 2 + self.eps_diss ** 2) + diss)
-        f_n = self._coefficient(feature) * x_pos ** 1.5 * diss_pos + self.grad_bias * x
-        force_normal = f_n * normal
+        diss_pos = 0.5 * (jnp.sqrt(diss ** 2 + self.eps_diss ** 2) + diss)
+        f_n = jnp.asarray(self.k, dtype=x.dtype) * x_pos ** 1.5 * diss_pos + self.grad_bias * x
+        force_normal = f_n[:, None] * normal
 
         # Smoothed static/dynamic Coulomb blend + viscous friction.
-        v_s_sq = vt.dot(vt)
+        v_s_sq = jnp.sum(vt * vt, axis=1)
         blend = self.ud + 2 * (self.us - self.ud) / (1 + v_s_sq / self.v_t ** 2)
-        coulomb = blend * vt / sqrt(v_s_sq + self.v_t ** 2)
+        coulomb = blend[:, None] * vt / jnp.sqrt(v_s_sq + self.v_t ** 2)[:, None]
         viscous = self.uv * vt
-        force_friction = -f_n * (coulomb + viscous)
+        force_friction = -f_n[:, None] * (coulomb + viscous)
 
         return force_normal + force_friction
 
     # ------------------------------------------------------------------
-    # Symbolic assembly.
+    # Setup: model-dependent smoothing scales, then the static index arrays.
     # ------------------------------------------------------------------
     def process_eom(self, model, **kwargs):
+        # eps_depth (m) and grad_bias (N/m) are smoothing constants, not
+        # physics. grad_bias acts on RAW depth, so it
+        # pulls a lifted foot toward the ground in proportion to its height.
+        # Scale them to the model unless the caller gave explicit values.
+        g_mag = float(np.abs(model.default_constants.g).max())
+        body_weight = float(np.sum(model.default_constants.mass) * g_mag)
+        char_length = float(
+            np.max(np.abs(model.default_constants.offset).reshape(-1, 3).sum(axis=1))
+        )
+        if body_weight <= 0 or char_length <= 0:      # degenerate model
+            body_weight, char_length = 700.0, 1.0
+        if self.eps_depth is None:
+            self.eps_depth = 1e-3 * char_length
+        if self.grad_bias is None:
+            self.grad_bias = 1e-4 * body_weight / char_length
+
+        # Geometry placement + static index arrays (numeric; nothing symbolic
+        # is built, so adding geometries does not grow the compiled code).
         self._build_geometries(model)
 
-        body_keys = list(model.rigid_bodies.keys())
-        force_exprs, pos_exprs = [], []
-        contrib_body_slot, contrib_fk_idx = [], []
-
-        def _add_contribution(force_expr, geometry):
-            force_exprs.append(force_expr)
-            pos_exprs.append(geometry.pos_expr)
-            contrib_body_slot.append(self._body_index(geometry.parent_body))
-            contrib_fk_idx.append(body_keys.index(geometry.parent_body))
-
-        for feature, other in self.pairs:
-            pen = feature.penetration(other)
-            force_on_feature = self._pair_force(pen, feature)
-
-            _add_contribution(force_on_feature, feature)
-            # Newton's third law on a real-body `other` (a ground half-space
-            # has no force slot, so its reaction is dropped).
-            if other.parent_body != "ground_frame":
-                _add_contribution(-force_on_feature, other)
-
-        # One fused lambdify each (CSE across all contributions). Each row is
-        # one contribution's (x, y, z).
-        force_matrix = Matrix.vstack(*[f.T for f in force_exprs])
-        pos_matrix = Matrix.vstack(*[p.T for p in pos_exprs])
-        self.force_fn = lambdify(model._symbols, force_matrix, modules="jax", cse=True, docstring_limit=2)
-        self.pos_fn = lambdify(model._symbols, pos_matrix, modules="jax", cse=True, docstring_limit=2)
-
-        self._contrib_body_slot = np.array(contrib_body_slot)
-        self._contrib_fk_idx = np.array(contrib_fk_idx)
-
-    # ------------------------------------------------------------------
-    # Numeric evaluation (pure JAX -- differentiated & jitted upstream).
-    # ------------------------------------------------------------------
-    def forward(self, states, constants, model):
-        s_flat = states.filter('model').flatten()
-        c_flat = constants.filter('model').flatten()
-        forces = self.force_fn(*s_flat, *c_flat)     # (n_contrib, 3)
-        positions = self.pos_fn(*s_flat, *c_flat)    # (n_contrib, 3)
-
-        body_positions = model.run["FK"](states, constants)[self._contrib_fk_idx]
-        moment_arms = positions - body_positions
-        moments = jnp.cross(moment_arms, forces)
-
-        body_forces = self._aggregate_to_bodies(forces, self._contrib_body_slot)
-        body_moments = self._aggregate_to_bodies(moments, self._contrib_body_slot)
-        return body_forces, body_moments
+    # forward(), force_fn/pos_fn/app_fn/kin_fn: see BaseContact.
 
     def reset(self):
         pass
@@ -262,7 +237,15 @@ class HuntCrossley(BaseContact):
     # Basic visualization: each contribution's point + force arrow.
     # ------------------------------------------------------------------
     def plot(self, states, model, mode, ax, **kwargs):
-        factor = kwargs.get("force_scale", 1e-3)
+        # Scale so that a one-body-weight force draws an arrow of a fixed
+        # fraction of the model's size.
+        factor = kwargs.get("force_scale")
+        if factor is None:
+            g_mag = float(np.abs(model.default_constants.g).max())
+            body_weight = float(np.sum(model.default_constants.mass) * g_mag)
+            span = max(ax.get_xlim()[1] - ax.get_xlim()[0],
+                       ax.get_ylim()[1] - ax.get_ylim()[0])
+            factor = (0.25 * span / body_weight) if body_weight > 0 else 1e-3
         case = kwargs.get("case", "3D")
         non_zero_axes = kwargs.get("non_zero_axes", [0, 1])
         frame = kwargs.get("frame", 0)

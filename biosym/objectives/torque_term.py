@@ -3,6 +3,7 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from biosym.objectives.base_objective import BaseObjective
 
@@ -21,6 +22,16 @@ class Objective(BaseObjective):
         self.model = model
         self.settings = settings
 
+        tau_scale = kwargs.get("tau_scale", None)
+        if tau_scale is None:
+            g_mag = float(np.abs(model.default_constants.g).max())
+            body_weight = float(np.sum(model.default_constants.mass) * g_mag)
+            char_length = float(
+                np.max(np.abs(model.default_constants.offset).reshape(-1, 3).sum(axis=1))
+            )
+            tau_scale = body_weight * char_length
+        self.tau_scale = float(tau_scale) if tau_scale > 0 else 1.0
+
         if "exponent" in kwargs:
             self.exponent = kwargs["exponent"]
         else:
@@ -37,10 +48,11 @@ class Objective(BaseObjective):
             "name": os.path.splitext(os.path.basename(__file__))[0],
             "description": "Objective term for minimizing torques.",
             "required_variables": {"states": ["model"], "constants": ["model"]},
-            "idx_int_forces": self.model.forces["idx"],
-            "n_int_forces": self.model.forces["n"],
+            "idx_int_forces": self.model.tau.combined_idx,
+            "n_int_forces": self.model.tau.n,
             "exponent": self.exponent,
             "speedweighting": self.speedweighting,
+            "tau_scale": self.tau_scale
         }
 
     def get_objfun(self):
@@ -55,40 +67,19 @@ class Objective(BaseObjective):
 
 
 def objfun(states_list, globals_dict, settings, info):
-    """
-    Evaluate the objective function.
+    s = states_list.states if hasattr(states_list, "states") else states_list
 
-    :param model: biosym model object.
-    :param states_list: Dictionary containing the current states.
-    :param settings: Settings for the objective function.
-    :param info: Information about the objective function.
-    :return: The evaluated value of the objective function.
-    """
-    if globals_dict is not None:
-        if info["speedweighting"]:
-            # Apply speed weighting to the forces
-            forces = (
-                states_list.states.model[
-                    : settings["nnodes"], info["idx_int_forces"] : info["idx_int_forces"] + info["n_int_forces"]
-                ]
-                / settings["nnodes"]
-                * globals_dict.dur
-                / globals_dict.speed
-            )
-        else:
-            forces = (
-                states_list.states.model[
-                    : settings["nnodes"], info["idx_int_forces"] : info["idx_int_forces"] + info["n_int_forces"]
-                ]
-                / settings["nnodes"]
-                * globals_dict.dur
-            )
-    else:
-        forces = (
-            states_list.states.model[
-                : settings["nnodes"], info["idx_int_forces"] : info["idx_int_forces"] + info["n_int_forces"]
-            ]
-            / settings["nnodes"]
-        )
-    # Compute the objective value (e.g., L2 norm of the forces)
-    return jnp.sum(jnp.abs(jnp.power(forces, info["exponent"])))
+    # tau holds the internal joint torques directly (one per actuated joint).
+    # Take all nodes' tau.
+    tau = s.tau[: settings["nnodes"]] / info["tau_scale"]   # shape (nnodes, tau.n)
+
+    # The nnodes normalisation must happen after the sum and power, not before:
+    # dividing tau by nnodes first would raise nnodes to the exponent's power
+    # too. The same argument is why `dur` is not folded in at all -- doing so
+    # would put dur^exponent into the total cost and reward shrinking it.
+    output = jnp.sum(jnp.abs(jnp.power(tau, info["exponent"]))) / settings["nnodes"]
+
+    if globals_dict is not None and info["speedweighting"]:
+        # Normalise the already-summed cost, not the per-node forces.
+        output = output / jnp.power(globals_dict.speed, info["exponent"])
+    return output

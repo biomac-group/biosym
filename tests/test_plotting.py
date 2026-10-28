@@ -15,7 +15,7 @@ from tqdm import tqdm
 
 from biosym.forward import simulation as sim
 from biosym.model import model
-from biosym.visualization import stickfigure
+from biosym.results import stickfigure
 
 test_modellist = [
     "tests/models/pendulum.xml",

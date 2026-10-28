@@ -1,3 +1,11 @@
+"""
+Stick-figure plots and animations of biosym models (formerly the separate
+visualization folder; import it as `from biosym.results import stickfigure`).
+
+plot_stick_figure(model, (states, globals)) draws a pose (one node) or
+animates a trajectory; biosym.results.save_animation writes it to .png /
+.html / .gif / .mp4. Pass show=False when only saving.
+"""
 import matplotlib
 import matplotlib.pyplot as plt
 import warnings
@@ -18,13 +26,19 @@ def _local_to_global(values, slope_deg):
     return np.asarray(values) @ rotation.T
 
 
+try:
+    from IPython import get_ipython  # type: ignore
+except Exception:
+    def get_ipython():
+        return None
+
 def _is_notebook() -> bool:
     """Return True when running inside a Jupyter / IPython kernel."""
-    try:
-        shell = get_ipython().__class__.__name__  # noqa: F821
-        return shell in ("ZMQInteractiveShell", "google.colab._shell")
-    except NameError:
+    ip = get_ipython()
+    if ip is None:
         return False
+    shell = ip.__class__.__name__
+    return shell in ("ZMQInteractiveShell", "google.colab._shell")
 
 
 def _pad_state_for_fk(model, state):
@@ -211,19 +225,36 @@ def _auto_markers_from_objective(obj):
     return None
 
 
-def _detect_case(joint0):
-    """Determine whether to plot in 2D or 3D based on joint coordinates."""
-    if np.any(np.all(joint0 == 0, axis=0)):
-        non_zero_axes = np.where(np.any(joint0 != 0, axis=0))[0]
-        if len(non_zero_axes) == 1:
-            non_zero_axes = [0, 1] if non_zero_axes in [0, 1] else [2, 1]
-        return "2D", non_zero_axes
-    return "3D", [0, 1, 2]
+def _detect_case(joint0, model=None):
+    """Decide between a 2D and 3D plot, and in 2D which axes to use.
 
+    A model whose hinges all share one axis, with no slide out of the
+    perpendicular plane, is planar by construction -- however much its
+    bodies are offset along the third axis.
+    """
+    if model is not None:
+        joints = model.dicts.get("joints", []) or []
+        hinges = np.array([np.asarray(j["axis"], float)
+                           for j in joints if j.get("type") == "hinge"])
+        slides = np.array([np.asarray(j["axis"], float)
+                           for j in joints if j.get("type") == "slide"])
+        if len(hinges):
+            ref = hinges[0] / np.linalg.norm(hinges[0])
+            parallel = np.all(np.abs(np.abs(hinges @ ref) - 1.0) < 1e-6)
+            in_plane = True if not len(slides) else np.all(np.abs(slides @ ref) < 1e-6)
+            if parallel and in_plane:
+                normal_axis = int(np.argmax(np.abs(ref)))
+                return "2D", sorted(a for a in range(3) if a != normal_axis)
 
-def _setup_axes(joint0,exp0, r, n_frames):
+    spans = np.ptp(joint0, axis=0)
+    order = np.argsort(spans)[::-1]
+    if spans[order[2]] > 0.3 * spans[order[1]]:
+        return "3D", [0, 1, 2]
+    return "2D", sorted(order[:2])
+
+def _setup_axes(joint0, exp0, r, n_frames, model=None):
     """Create figure/axes and set axis limits for standing vs animated cases."""
-    case_, non_zero_axes = _detect_case(joint0)
+    case_, non_zero_axes = _detect_case(joint0, model)
     if case_ == "2D":
         fig = plt.figure()
         ax = fig.add_subplot(111)
@@ -265,8 +296,12 @@ def _compute_limits(case_, non_zero_axes, anim_joints, anim_sites, anim_exp, joi
         if anim_exp is not None:
             pos_list.append(anim_exp)
         all_pos = np.concatenate(pos_list, axis=1)  # (N, M, 3)
-        min_ = np.min(all_pos, axis=(0, 1)) - pad_ratio
-        max_ = np.max(all_pos, axis=(0, 1)) + pad_ratio
+        min_ = np.min(all_pos, axis=(0, 1))
+        max_ = np.max(all_pos, axis=(0, 1))
+        extent = float(np.max(max_ - min_))
+        pad = pad_ratio * extent if extent > 0 else pad_ratio
+        min_ = min_ - pad
+        max_ = max_ + pad
     else:  # standing
         stack = [joint0]
         if site0 is not None:
@@ -277,16 +312,19 @@ def _compute_limits(case_, non_zero_axes, anim_joints, anim_sites, anim_exp, joi
         min_ = np.min(all_pos, axis=0)
         max_ = np.max(all_pos, axis=0)
 
-        # Build per-axis padding: only X gets padding in standing mode
-        d = np.zeros_like(min_)
+        # Pad as a fraction of the model's own size, not an absolute distance:
+        # a fixed 1 m margin is invisible on a human and swamps a mouse.
+        extent = float(np.max(max_ - min_))
+        pad = pad_ratio * extent if extent > 0 else pad_ratio
         # X axis index: first displayed axis in 2D, or 0 in 3D
         x_idx = non_zero_axes[0] if case_ == "2D" else 0
-        y_idx = non_zero_axes[1] if case_ == "2D" else 0
-        min_[x_idx] -= pad_ratio
-        max_[x_idx] += pad_ratio
-        # Y
-        min_[y_idx] -= pad_ratio
-        max_[y_idx] += pad_ratio
+        # Y axis index: second displayed axis in 2D, or 1 in 3D. This was 0 in
+        # the 3D branch, so axis 0 got padded twice and axis 1 not at all.
+        y_idx = non_zero_axes[1] if case_ == "2D" else 1
+        min_[x_idx] -= pad
+        max_[x_idx] += pad
+        min_[y_idx] -= pad
+        max_[y_idx] += pad
 
     if case_ == "2D":
         return (min_[non_zero_axes[0]], max_[non_zero_axes[0]], min_[non_zero_axes[1]], max_[non_zero_axes[1]])
@@ -529,7 +567,7 @@ def _create_update_func(anim_joints,
                 else:
                     exp_artists[i].set_data([[anim_exp[f][i, 0]]], [[anim_exp[f][i, 1]]])
                     exp_artists[i].set_3d_properties([anim_exp[f][i, 2]])
-        ax.set_title(f"T = {f * dt:.2f} s")
+        ax.set_title(f"t = {f * dt:.3f} s")
         if hascontact and contact_plot_objects is not None:
             model.gc_model.plot(
                 False, model, mode="update", ax=ax,
@@ -626,6 +664,8 @@ def plot_stick_figure(
     expected_markersize: float = 4.0,
     notebook: bool | None = None,
     playback_speed: float = 1.0,
+    show: bool | None = None,
+    title: str | None = None,
     **kwargs,
 ):
     """Plot (or animate) a stick-figure of the model with optional markers & markers.
@@ -662,6 +702,12 @@ def plot_stick_figure(
     playback_speed : float, default 1.0
         Real-time playback is scaled by ``1 / playback_speed``; e.g. 0.25
         plays 4x slower (slow motion), 2.0 plays 2x faster.
+    show : bool or None
+        Open the window (plt.show()). None (default): only with an
+        interactive backend. Pass False when saving to a file.
+    title : str or None
+        Axes title. Default: none for a pose, the running time for an
+        animation.
 
     Notes
     -----
@@ -758,7 +804,7 @@ def plot_stick_figure(
     anim_site_positions = _local_to_global(anim_site_positions, slope_deg)
     anim_exp_markers = _local_to_global(anim_exp_markers, slope_deg)
 
-    fig, ax, case_, non_zero_axes = _setup_axes(joint_positions, marker_positions, None, n_frames)
+    fig, ax, case_, non_zero_axes = _setup_axes(joint_positions, marker_positions, None, n_frames, model=model)
 
     # Prepare expected markers first frame (standing) for limit computation
     exp0 = None
@@ -767,7 +813,7 @@ def plot_stick_figure(
 
     # Compute and set limits
     # Allow user override of padding; enlarge default for standing (single frame)
-    user_pad = kwargs.get("pad_ratio", 1 if n_frames == 1 else 0.2)
+    user_pad = kwargs.get("pad_ratio", 0.15 if n_frames == 1 else 0.2)
     limits = _compute_limits(case_, non_zero_axes, anim_joint_positions, anim_site_positions, anim_exp_markers,
                               joint_positions, site_positions, exp0, pad_ratio=user_pad)
     if case_ == "2D":
@@ -821,18 +867,29 @@ def plot_stick_figure(
     else:
         muscle_plot_objects = None
 
-    # Set axis labels
-    ax.set_xlabel("X-axis [m]")
-    ax.set_ylabel("Y-axis [m]")
-    if case_ == "3D":
-        ax.set_zlabel("Z-axis [m]")
-        ax.set_title("Stick Figure (3D)")
+    if show is None:
+        show = matplotlib.get_backend().lower() not in ("agg", "template", "pdf", "svg", "ps")
+
+    # Axis labels: the displayed model axes, in metres
+    ax_names = "xyz"
+    if case_ == "2D":
+        ax.set_xlabel(f"{ax_names[non_zero_axes[0]]} (m)")
+        ax.set_ylabel(f"{ax_names[non_zero_axes[1]]} (m)")
+    else:
+        ax.set_xlabel("x (m)")
+        ax.set_ylabel("y (m)")
+        ax.set_zlabel("z (m)")
         ax.view_init(elev=20, azim=30)
+    for side in ("top", "right"):
+        if case_ == "2D":
+            ax.spines[side].set_visible(False)
 
     if n_frames == 1:  # standing
-        ax.set_title("Stick Figure")
+        if title:
+            ax.set_title(title)
         plt.tight_layout()
-        plt.show()
+        if show:
+            plt.show()
 
     if n_frames > 1:
         update = _create_update_func(
@@ -869,12 +926,14 @@ def plot_stick_figure(
             blit=False,
         )
 
+        if title:
+            fig.suptitle(title)
         if notebook:
             # Render inline in Jupyter: convert to HTML5 video and display.
             plt.close(fig)  # prevent a duplicate blank interactive window
             from IPython.display import HTML, display
             display(HTML(ani.to_jshtml()))
             return ani
-        else:
+        if show:
             plt.show()
-            return ani
+        return ani

@@ -1,7 +1,7 @@
 """
 Play back a biosym state trajectory using OpenSim's own 3D visualizer
 (`opensim.VisualizerUtilities`, OpenSim >= 4.5), instead of biosym's custom
-matplotlib stick-figure plot (`biosym.visualization.stickfigure`). Renders the
+matplotlib stick-figure plot (`biosym.results.stickfigure`). Renders the
 model's real geometry (meshes/wrapping surfaces where available), not a stick
 figure.
 
@@ -56,7 +56,7 @@ def is_available(model=None):
 
 def _require_osim_model(model):
     if osim is None:
-        raise ImportError("The 'opensim' package is required for biosym.visualization.opensim_viewer.")
+        raise ImportError("The 'opensim' package is required for biosym.results.opensim_viewer.")
     if getattr(model, "osim_file", None) is None:
         raise ValueError(
             "opensim_viewer requires a model backed by an OpenSim (.osim) file -- "

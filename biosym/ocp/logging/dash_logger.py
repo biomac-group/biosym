@@ -10,7 +10,16 @@ import plotly.graph_objects as go
 import pandas as pd
 import numpy as np
 from typing import Optional
-from biosym.visualization import stickfigure
+
+# The logger the dashboard displays. Module-level so that one running server
+# can be pointed at the next run (set_logger) instead of starting a second
+# server for every solve in the same Python process.
+_CURRENT = {"logger": None}
+
+
+def set_logger(iteration_logger):
+    """Make the running dashboard show `iteration_logger` (e.g. the next solve)."""
+    _CURRENT["logger"] = iteration_logger
 
 
 def create_dashboard_app(iteration_logger=None, port: int = 8050):
@@ -31,7 +40,7 @@ def create_dashboard_app(iteration_logger=None, port: int = 8050):
     
     Examples
     --------
-    >>> from biosym.objectives.dash_logger import create_dashboard_app
+    >>> from biosym.ocp.logging.dash_logger import create_dashboard_app
     >>> # After solving with logging enabled:
     >>> app = create_dashboard_app(problem.iteration_logger)
     >>> app.run(debug=False)
@@ -39,6 +48,7 @@ def create_dashboard_app(iteration_logger=None, port: int = 8050):
     import logging
     log = logging.getLogger('werkzeug')
     log.setLevel(logging.ERROR)
+    set_logger(iteration_logger)
     
     app = Dash(__name__)
 
@@ -101,6 +111,7 @@ def create_dashboard_app(iteration_logger=None, port: int = 8050):
         100 since the last update, or if the scale type has changed.
         """
         ctx = callback_context
+        iteration_logger = _CURRENT["logger"]
         
         if not ctx.triggered:
             trigger_id = ''
@@ -169,7 +180,9 @@ def create_dashboard_app(iteration_logger=None, port: int = 8050):
         # Separate objective and constraint columns
         all_cols = [col for col in df.columns if col != 'iteration']
         constraint_cols = [col for col in all_cols if col.startswith('Constraint_')]
-        objective_cols = [col for col in all_cols if not col.startswith('Constraint_') and col != 'Total']
+        # IPOPT_* columns are solver diagnostics, not objective terms.
+        objective_cols = [col for col in all_cols
+                          if not col.startswith(('Constraint_', 'IPOPT_')) and col != 'Total']
         
         # --- Objectives Plot ---
         fig_obj = go.Figure()
@@ -278,6 +291,10 @@ def create_dashboard_app(iteration_logger=None, port: int = 8050):
         )
         
         stats_text = f"Iteration: {df['iteration'].iloc[-1]}"
+        if 'IPOPT_inf_pr' in df.columns:
+            last = df.iloc[-1]
+            stats_text += (f"   |   inf_pr {last['IPOPT_inf_pr']:.2e}   inf_du {last['IPOPT_inf_du']:.2e}"
+                           f"   mu {last['IPOPT_mu']:.2e}")
         
         # Return the new iteration count to store it
         return fig_obj, fig_cons, stats_text, new_last_state
@@ -302,7 +319,7 @@ def visualize_convergence(iteration_logger, port: int = 8050, debug: bool = Fals
     
     Examples
     --------
-    >>> from biosym.objectives.dash_logger import visualize_convergence
+    >>> from biosym.ocp.logging.dash_logger import visualize_convergence
     >>> # After solving:
     >>> visualize_convergence(problem.iteration_logger)
     """
@@ -316,3 +333,4 @@ if __name__ == '__main__':
     # Simple test with dummy data
     app = create_dashboard_app(None)
     app.run(debug=True)
+    

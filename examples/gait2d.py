@@ -207,7 +207,7 @@ print(f"Optimization completed in {end - start:.2f} seconds")
 # Rendering the stick-figure animation of the optimized walking motion as a
 # video, so the gait pattern can be inspected directly in the documentation.
 
-from biosym.visualization import stickfigure
+from biosym.results import stickfigure
 
 walking_animation = stickfigure.plot_stick_figure(
     ocp_walking.model, (solution.states, solution.globals), notebook=False,

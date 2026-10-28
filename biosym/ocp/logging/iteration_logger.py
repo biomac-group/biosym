@@ -55,12 +55,15 @@ class IterationLogger:
         self.log_data = []
         self._lock = threading.Lock()
         
-        # Store objective names for column headers
-        self.objective_names = []
-        for obj_instance in objective_manager._objectives:
-            info = obj_instance._get_info()
-            name = info.get("name", f"Objective_{len(self.objective_names)}")
-            self.objective_names.append(name)
+        # Column names. A term used twice (e.g. two hip_height constraints)
+        # gets "#2", "#3", ... so its values do not overwrite each other.
+        self.objective_names = _unique([
+            obj._get_info().get("name", f"Objective_{i}")
+            for i, obj in enumerate(objective_manager._objectives)])
+        cons = getattr(problem, "cons", None)
+        self.constraint_names = _unique([
+            c._get_info().get("name", f"Constraint_{i}")
+            for i, c in enumerate(getattr(cons, "_constraints", []) or [])])
             
         # Store latest state for visualization
         self.latest_state = None
@@ -100,16 +103,19 @@ class IterationLogger:
         bool
             True to continue optimization, False to abort
         """
-        # Only log at specified intervals or iteration 0
-        if iter_count % self.iteration_interval == 0 or iter_count == 0:
+        # Only log at specified intervals (iteration 0 included)
+        if iter_count % self.iteration_interval == 0:
             # Get current x from problem object (stored during objective evaluation)
             if hasattr(self.problem, '_current_x') and self.problem._current_x is not None:
-                self._log_current_iteration(iter_count, self.problem._current_x)
+                self._log_current_iteration(iter_count, self.problem._current_x,
+                                            dict(IPOPT_objective=obj_value,
+                                                 IPOPT_inf_pr=inf_pr, IPOPT_inf_du=inf_du,
+                                                 IPOPT_mu=mu, IPOPT_restoration=int(alg_mod)))
         
         # Return True to continue optimization
         return True
     
-    def _log_current_iteration(self, iter_count: int, x: np.ndarray):
+    def _log_current_iteration(self, iter_count: int, x: np.ndarray, ipopt=None):
         """
         Log the current objective values.
         
@@ -129,6 +135,9 @@ class IterationLogger:
         
         # Evaluate each objective at current x
         log_entry = {"iteration": iter_count}
+        # IPOPT's own convergence measures (primal/dual infeasibility, barrier).
+        for key, val in (ipopt or {}).items():
+            log_entry[key] = float(val)
         
         # Store latest state
         self.latest_state = states
@@ -156,23 +165,23 @@ class IterationLogger:
             try:
                 cons_manager = self.problem.cons
                 # Evaluate all constraints (returns weighted vector)
-                c_vec = cons_manager.confun(states, globals_dict)
-                
+                c_vec = np.asarray(cons_manager.confun(states, globals_dict), dtype=float).ravel()
+                # Violation is the distance outside [cl, cu]. Using |g| alone
+                # is only right for equalities: an inequality g >= 0 that is
+                # comfortably satisfied has a large |g| and no violation.
+                cl = np.asarray(getattr(cons_manager, "cl", []), dtype=float).ravel()
+                cu = np.asarray(getattr(cons_manager, "cu", []), dtype=float).ravel()
+                if cl.size == c_vec.size and cu.size == c_vec.size:
+                    viol_all = np.maximum(0.0, np.maximum(cl - c_vec, c_vec - cu))
+                else:
+                    viol_all = np.abs(c_vec)
+
                 # Iterate and slice to get individual constraint violations
-                for i, constraint in enumerate(cons_manager._constraints):
+                for i, name in enumerate(self.constraint_names):
                     start_idx = cons_manager.c_start[i]
                     end_idx = cons_manager.c_start[i+1]
-                    
-                    # Extract values for this constraint
-                    # Convert to numpy array to ensure we can sum it
-                    c_values = np.array(c_vec[start_idx:end_idx])
-                    
-                    # Compute sum of absolute violations (L1 norm)
-                    violation = np.sum(np.abs(c_values))
-                    
-                    name = constraint._get_info().get("name", f"Constraint_{i}")
-                    # Store as standard Python float for JSON serializability
-                    log_entry[f"Constraint_{name}"] = float(violation)
+                    # L1 norm of the violation; float for JSON serializability
+                    log_entry[f"Constraint_{name}"] = float(np.sum(viol_all[start_idx:end_idx]))
             except Exception as e:
                 print(f"Warning: Failed to evaluate constraints at iteration {iter_count}: {e}")
 
@@ -196,8 +205,24 @@ class IterationLogger:
 
         return pd.DataFrame(log_data)
     
+    def to_csv(self, path):
+        """Write the log to a CSV file; returns the path (None if empty)."""
+        df = self.get_dataframe()
+        if df.empty:
+            return None
+        df.to_csv(path, index=False)
+        return path
+
     def reset(self):
         """Clear all logged data."""
         with self._lock:
             self.log_data = []
-        self._last_logged_iteration = -1
+
+
+def _unique(names):
+    """Suffix repeated names with #2, #3, ... (first occurrence unchanged)."""
+    seen, out = {}, []
+    for n in names:
+        seen[n] = seen.get(n, 0) + 1
+        out.append(n if seen[n] == 1 else f"{n}#{seen[n]}")
+    return out

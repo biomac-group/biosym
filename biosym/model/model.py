@@ -110,6 +110,12 @@ class BiosymModel:
     and provides interfaces for optimization and simulation.
     """
 
+    # Extra slack added outside each coordinate's anatomical range, in degrees.
+    # 0 for prediction problems, where the .osim range is the real limit. Raise
+    # it for tracking, where measured data can sit slightly outside a nominal
+    # range and a hard bound would make the NLP infeasible.
+    coordinate_margin_deg = 15.0
+
     def __init__(
         self,
         definition_file: str,
@@ -160,7 +166,7 @@ class BiosymModel:
         # Set whenever the model is ultimately backed by an OpenSim file --
         # directly (.osim) or via a .yaml wrapper whose "model.name" points at
         # one (definition_file is resolved to that base file above). None for
-        # MuJoCo-XML-based models. biosym.visualization.opensim_viewer uses
+        # MuJoCo-XML-based models. biosym.results.opensim_viewer uses
         # this to load a matching osim.Model for playback, so it can only be
         # used with OpenSim-based models.
         self.osim_file = definition_file if definition_file.endswith(".osim") else None
@@ -223,9 +229,16 @@ class BiosymModel:
                     if "scale" in actuators_cfg:
                         self._apply_actuator_scale_overrides(actuators_cfg["scale"])
                 if "joints" in cfg["model"]["additional_parameters"]:
-                    # Applied after _create_dictionaries(), which is what builds
-                    # the joints list these override.
-                    self._joint_limit_cfg = cfg["model"]["additional_parameters"]["joints"]
+                    # Two schemas share this block. Global defaults (jointK2, jointD,
+                    # exclude) are applied after _create_dictionaries() builds the
+                    # joints list; per-joint passive parameters (damping, range-limit
+                    # spring, in-range spring, ...) are written into the flat joint
+                    # dicts before PassiveTorques is built. See _apply_joint_overrides.
+                    joints_cfg = cfg["model"]["additional_parameters"]["joints"] or {}
+                    reserved = ("jointK2", "jointD", "exclude")
+                    self._joint_limit_cfg = {k: v for k, v in joints_cfg.items() if k in reserved}
+                    self._apply_joint_overrides(
+                        parser, {k: v for k, v in joints_cfg.items() if k not in reserved})
 
         self.run = {}
         self._create_dictionaries(parser)
@@ -275,8 +288,8 @@ class BiosymModel:
             "PinJoint":       pin_joint.PinJoint,
             "PlanarJoint":    planar_joint.PlanarJoint,
             "WeldJoint":      weld_joint.WeldJoint,
-            "CustomJoint":    custom_joint.CustomJoint,
-            "UniversalJoint": universal_joint.UniversalJoint,
+            #"CustomJoint":    custom_joint.CustomJoint,
+            #"UniversalJoint": universal_joint.UniversalJoint,
             # NOTE: register any newly implemented joint type here.
             }
 
@@ -299,12 +312,24 @@ class BiosymModel:
             new_joints.extend(builder(joint).flat_joints)
         parser.data["joints"] = new_joints
 
+        # Weld joints have zero DOF, so they must not become coordinates. The
+        # kinematic tree does not need them: a body's parent and its offset are
+        # carried on the body itself, so dropping the weld still places the
+        # child rigidly at the right transform. Keeping them would add a
+        # coordinate that appears nowhere in the equations of motion, leaving
+        # the mass matrix singular.
+        welded = [j["name"] for j in new_joints if j["type"] == "weld"]
+        new_joints = [j for j in new_joints if j["type"] != "weld"]
+        parser.data["joints"] = new_joints
+
         # Also update each body's nested joint list to the flattened joints,
         # since _create_sympy_model's frame-builder reads body["joints"]. Without
         # this, bodies keep their original PlanarJoint/WeldJoint/PinJoint entries
         # and the frame-builder finds no hinges/slides.
         for body in parser.data["bodies"]:
             body["joints"] = [j for j in new_joints if j["child"] == body["name"]]
+        if welded:
+            print(f"Weld joints removed from the DOF list (rigid, 0 DOF): {welded}")
 
         # Translate Internal Forces (Actuators, Muscles, etc.)
         if parser.get_n_internal_forces() > 0:
@@ -335,8 +360,59 @@ class BiosymModel:
                 parser.external_forces_bodies = gc_model.get_bodies()
 
         print("Successfully translated OpenSim model to Biosym standard.")
-         
-        
+
+    # Keys a yaml wrapper may set per joint under
+    # model.additional_parameters.joints. Anything else is rejected, so a typo
+    # fails loudly instead of silently doing nothing.
+    _JOINT_OVERRIDE_KEYS = ("damping", "stiffness", "spring_stiffness", "spring_ref",
+                            "exp_moment", "exp_width",
+                            "exp_moment_lower", "exp_moment_upper",
+                            "exp_width_lower", "exp_width_upper",
+                            "exp_angle_lower", "exp_angle_upper",)
+
+    def _apply_joint_overrides(self, parser, joints_cfg):
+        """Write per-joint passive parameters from a yaml wrapper into the joints.
+
+        Works for any source format (.osim or .xml), since it edits the flat
+        joint dicts that every parser produces, before PassiveTorques is built.
+        Opt-in: a wrapper without a `joints` block changes nothing.
+
+        Example wrapper (Models/mouse_20dof.yaml):
+
+            model:
+              name: mouse_20dof.osim
+              additional_parameters:
+                joints:
+                  knee_r_rz:
+                    spring_stiffness: 5.0e-4     # N.m/rad, acts everywhere
+                    spring_ref: -1.5708          # rad, neutral angle
+                    damping: 5.0e-6              # N.m.s/rad
+
+        Joint names are biosym's flat joint names, i.e. the coordinate names
+        without the "q_" prefix. Values are in SI units and radians, in this
+        model's own angle convention.
+        """
+        if not joints_cfg:
+            return
+        joints = parser.get_joints()
+        by_name = {j["name"]: j for j in joints}
+        for name, params in joints_cfg.items():
+            key = name[2:] if name.startswith("q_") else name
+            if key not in by_name:
+                raise ValueError(
+                    f"additional_parameters.joints: unknown joint '{name}'. "
+                    f"Available: {list(by_name)}")
+            params = params or {}
+            bad = [k for k in params if k not in self._JOINT_OVERRIDE_KEYS]
+            if bad:
+                raise ValueError(
+                    f"additional_parameters.joints.{name}: unknown keys {bad}. "
+                    f"Allowed: {list(self._JOINT_OVERRIDE_KEYS)}")
+            joint = by_name[key]
+            for k, v in params.items():
+                joint[k] = float(v)
+        print(f"additional_parameters.joints: passive parameters set on "
+              f"{len(joints_cfg)} joint(s)")
 
     def _create_dictionaries(self, parser: "BaseParser") -> None:
         """Create dictionaries for model components.
@@ -1396,6 +1472,21 @@ class BiosymModel:
 
     def _create_variable_dataframe(self) -> None:
         """Create a dataframe with all variables in the model."""
+        # Scale the force/torque bounds to the model rather than hard-coding
+        # human values. A 34 g mouse and a 70 kg human differ by 2000x in body
+        # weight, and a contact-force variable bounded at +/-100 kN when its
+        # true value is 0.1 N sits at one millionth of its range, which IPOPT
+        # cannot condition. Body weight (N) and the longest segment (m) give
+        # the natural force and torque scales.
+        g_mag = float(np.abs(self.default_constants.g).max())
+        body_weight = float(np.sum(self.default_constants.mass) * g_mag)
+        char_length = float(np.max(np.abs(self.default_constants.offset).reshape(-1, 3).sum(axis=1)))
+        if body_weight <= 0 or char_length <= 0:      # degenerate model
+            body_weight, char_length = 1000.0, 1.0
+        force_limit = 10.0 * body_weight              # peak GRF is well under 1 BW per limb
+        torque_limit = 3.0 * body_weight * char_length
+        moment_limit = 2.0 * body_weight * char_length
+
         df = pd.DataFrame(columns=["type", "name", "x0", "xmin", "xmax"])
         for name in self.state_vector:
             var_type = "state"
@@ -1406,8 +1497,9 @@ class BiosymModel:
                 j_names = [j["name"] for j in self.dicts["joints"]]
                 idx = self.coordinates.names.index(name)
                 curr_joint = self.dicts["joints"][j_names.index(name[2:])]
-                xmin = curr_joint["range"][0] - np.deg2rad(15)  # Allow for some margin
-                xmax = curr_joint["range"][1] + np.deg2rad(15)
+                margin = np.deg2rad(getattr(self, "coordinate_margin_deg", 0.0))
+                xmin = curr_joint["range"][0] - margin
+                xmax = curr_joint["range"][1] + margin
                 x0 = self.default_states.q[idx]
             elif name.startswith("qd_"):
                 idx = self.speeds.names.index(name)
@@ -1420,25 +1512,18 @@ class BiosymModel:
                 xmax = 300
                 x0 = self.default_states.qdd[idx]
             elif name.startswith("f_"):
-                # External forces, up to 100 kN seems reasonable
                 idx = self.ext_forces.names.index(name)
-                xmin = -100000
-                xmax = 100000
+                xmin, xmax = -force_limit, force_limit
                 x0 = self.default_states.ext_forces[idx]
             elif name.startswith("m_"):
                 idx = self.ext_torques.names.index(name)
-                xmin = -10000
-                xmax = 10000
+                xmin, xmax = -moment_limit, moment_limit
                 x0 = self.default_states.ext_torques[idx]
             elif name.startswith("t_"):
-                # Joint moments, up to 1000 Nm seems reasonable
-                # Might need adjustment later, hardcoding isn't great
                 idx = self.tau.names.index(name)
-                xmin = -1000
-                xmax = 1000
+                xmin, xmax = -torque_limit, torque_limit
                 x0 = self.default_states.tau[idx]
 
-            # @todo: parse limits and find reasonable limits
             df.loc[len(df)] = [var_type, name, x0, xmin, xmax]
 
         x0 = self.default_constants.flatten()
@@ -1846,3 +1931,4 @@ if __name__ == "__main__":
         "gc_model jacobian shape:",
         model.run["gc_model_jacobian"](states, constants)[0].model.shape,
     )
+    

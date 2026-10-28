@@ -679,7 +679,7 @@ def _upsample_states(states, factor):
     return states.replace(**updates)
 
 
-from biosym.visualization import stickfigure
+from biosym.results import stickfigure
 
 upsampled_states = _upsample_states(solution_running.states, factor=3)
 running_animation = stickfigure.plot_stick_figure(
