@@ -126,3 +126,8 @@ def test_load_model_meshes_reads_opensim4_attached_geometry(tmp_path):
     meshes = V.load_model_meshes(tmp_path / "m4.osim", tmp_path)
     assert len(meshes) == 1                                   # the offset-frame mesh is not supported
     np.testing.assert_allclose(meshes[0]["vertices"].max(axis=0), [2.0, 2.0, 0.0])
+
+
+def test_save_still_writes_png(pendulum, tmp_path):
+    out = V.save_still(pendulum, np.zeros((3, pendulum.coordinates.n)), tmp_path / "still.png", meshes=[], frame=1)
+    assert out.exists() and out.stat().st_size > 1000

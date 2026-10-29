@@ -368,6 +368,70 @@ class Viewer:
         self.server.stop()
 
 
+def save_still(model, q, path, meshes=None, frame=0, views=("side", "front", "top"), dpi=110):
+    """
+    Write a still image of one frame from several viewpoints (no browser needed).
+
+    Parameters
+    ----------
+    model : BiosymModel
+    q : array-like
+        Coordinates ``(frames, n_q)`` or one frame ``(n_q,)``.
+    path : str or Path
+        PNG file to write.
+    meshes : list of dict, optional
+        From :func:`load_model_meshes`; without them the model is drawn as a stick
+        figure.
+    frame : int
+        Frame to draw.
+    views : tuple of str
+        Any of ``"side"`` (x forward, y up), ``"front"`` (z, y up) and ``"top"``
+        (x, z).
+    dpi : int
+
+    Returns
+    -------
+    Path
+        The file written.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    q = np.atleast_2d(np.asarray(q, dtype=float))
+    names, R, p = body_poses(model, q[frame:frame + 1])
+    index = {n: i for i, n in enumerate(names)}
+    axes_of = {"side": (0, 1), "front": (2, 1), "top": (0, 2)}
+    fig, axs = plt.subplots(1, len(views), figsize=(4.2 * len(views), 6.0), squeeze=False)
+    parents = None
+    if not meshes:
+        from biosym.results.data import _body_parents
+
+        parents = _body_parents(model)
+    for ax, view in zip(axs[0], views):
+        a, b = axes_of[view]
+        if meshes:
+            for m in meshes:
+                if m["body"] in index:
+                    i = index[m["body"]]
+                    w = m["vertices"].astype(float) @ R[0, i].T + p[0, i]
+                    ax.plot(w[::3, a], w[::3, b], ".", ms=0.6, color="0.3")
+        else:
+            for child, parent in parents.items():
+                if child in index and parent in index:
+                    ax.plot([p[0, index[parent], a], p[0, index[child], a]],
+                            [p[0, index[parent], b], p[0, index[child], b]], "-", color="0.3")
+        if view != "top":
+            ax.axhline(0.0, color="g", lw=0.6)
+        ax.set_aspect("equal")
+        ax.set_title(view)
+    fig.tight_layout()
+    fig.savefig(path, dpi=dpi)
+    plt.close(fig)
+    return Path(path)
+
+
 def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym"):
     """
     Open the viewer on a solved problem.
@@ -414,6 +478,8 @@ def main(argv=None):
     ap.add_argument("--geometry", help="folder with the .vtp meshes")
     ap.add_argument("--cycles", type=int, default=3)
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--still", help="write a PNG of one frame instead of serving the viewer")
+    ap.add_argument("--frame", type=int, default=0, help="frame of --still")
     args = ap.parse_args(argv)
 
     from biosym.model.model import BiosymModel
@@ -421,6 +487,12 @@ def main(argv=None):
     with open(args.result, "rb") as f:
         saved = pickle.load(f)
     model = BiosymModel(args.model or saved[2]["settings"]["model"], compile_eom=False)
+    if args.still:
+        q, _, _ = motion_from_solution(saved[0], model, args.cycles)
+        folder = find_geometry_dir(getattr(model, "osim_file", None), args.geometry)
+        meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
+        print("wrote", save_still(model, q, args.still, meshes, args.frame))
+        return
     view_solution(model, saved[0], cycles=args.cycles, geometry_dir=args.geometry,
                   port=args.port, title=Path(args.result).stem)
 
