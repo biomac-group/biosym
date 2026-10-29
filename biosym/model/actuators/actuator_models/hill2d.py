@@ -531,7 +531,9 @@ class Hill2d(BaseActuator):
                     from biosym.constraints.periodicity import get_symmetry_indices
 
                     full = get_symmetry_indices(model)
-                    offset = model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+                    # A member of a MultiActuator starts later in the combined block.
+                    offset = (model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+                              + getattr(self, "_state_start", 0))
                     return jnp.array([full[offset + i] - offset for i in range(n_states)])
                 return jnp.arange(n_states)
         return None

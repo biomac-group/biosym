@@ -41,6 +41,40 @@ class MultiActuator:
         if not models:
             raise ValueError("MultiActuator requires at least one actuator model.")
         self.models = list(models)
+        # Each member needs to know where its states start in the combined block:
+        # Hill-type members map their local state indices to the global left/right
+        # pairing through it (Hill2d._periodic_actuator_mirror).
+        start = 0
+        for m in self.models:
+            m._state_start = start
+            start += m.get_n_states()
+
+    @property
+    def state_vector(self):
+        """Names of the combined actuator states, in member order."""
+        names = []
+        for m in self.models:
+            names += list(m.state_vector)
+        return names
+
+    def _periodic_actuator_mirror(self, model, settings):
+        """
+        Index permutation of the combined actuator states onto their periodic-wrap
+        partners (see Hill2d._periodic_actuator_mirror), or None without a
+        periodicity constraint. With ``symmetry`` the left/right pairing of the main
+        periodicity constraint is used, across all members; otherwise the identity.
+        """
+        for c in settings.get("constraints", []) or []:
+            if c.get("name") == "periodicity":
+                n_states = self.get_n_states()
+                if (c.get("args") or {}).get("symmetry", False):
+                    from biosym.constraints.periodicity import get_symmetry_indices
+
+                    full = get_symmetry_indices(model)
+                    offset = model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+                    return jnp.array([full[offset + i] - offset for i in range(n_states)])
+                return jnp.arange(n_states)
+        return None
 
     # --- counts (sums over members) ---
     def get_n_actuators(self):
