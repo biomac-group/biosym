@@ -31,6 +31,14 @@ class Objective(BaseObjective):
     the basal rate of the BioMAC toolbox. Fibre velocity is the forward
     difference of the normalised fibre length between nodes, as in the toolbox.
 
+    Inputs follow ``getMetabolicRate_pernode`` of the toolbox, not biosym's native
+    muscle variables: the toolbox passes the contractile-element length *along the
+    tendon* ``s`` (``Lce = sqrt(s^2 + sin(alpha0)^2)``, ``s = Lce`` for
+    ``alpha0 < 0.01``) and its forward difference ``sdot``, and the
+    contractile-element force ``Fmax (a F1 F2 cos(alpha) + 0.001 sdot)``. A periodic
+    problem is evaluated over all ``nnodes_dur - 1`` intervals, the last one ending
+    on the wrap node, with ``h = dur / (nnodes_dur - 1)``.
+
     Needs a periodic problem with a ``speed`` global and a Thelen2003 muscle
     model (the contractile-element force-length width is read from it).
 
@@ -45,7 +53,8 @@ class Objective(BaseObjective):
     def __init__(self, model, settings, **kwargs):
         self.model = model
         self.settings = settings
-        self.n_nodes = int(settings["nnodes"])
+        # All node blocks of the problem; one more than nnodes when periodic (the wrap node).
+        self.n_nodes = int(settings.get("nnodes_dur", settings["nnodes"]))
         self.epsilon = float(kwargs.get("epsilon", 1e-3))
         exponent = kwargs.get("exponent", "log")
         self.exponent = exponent if exponent == "log" else float(exponent)
@@ -61,6 +70,9 @@ class Objective(BaseObjective):
         self.lceopt = jnp.asarray(mc["lceopt"]).reshape(-1)
         self.width = jnp.sqrt(jnp.asarray(mc["gamma"]).reshape(-1))
         self.FT = jnp.asarray(metabolics.fast_twitch_fractions(member.names), dtype=float)
+        alpha0 = jnp.asarray(mc["alpha0"]).reshape(-1)
+        self.sin_a0 = jnp.sin(alpha0)
+        self.penn = alpha0 >= 0.01          # the toolbox treats smaller angles as unpennated
         self.lce_idx = np.asarray(member.idx["Lce"])
         self.a_idx = np.asarray(member.idx["a"])
         consts = model.default_constants
@@ -84,7 +96,7 @@ class Objective(BaseObjective):
 
     def _bound(self):
         return partial(objfun, model=self.model, settings=self.obj_settings, info=self._get_info(),
-                       member=self.member, mc=(self.fmax, self.lceopt, self.width, self.FT),
+                       member=self.member, mc=(self.fmax, self.lceopt, self.width, self.FT, self.sin_a0, self.penn),
                        idx=(self.lce_idx, self.a_idx))
 
     def get_objfun(self):
@@ -113,7 +125,7 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     jax.Array
         Scalar ``log(CoT)`` or ``CoT ** exponent``.
     """
-    fmax, lceopt, width, FT = mc
+    fmax, lceopt, width, FT, sin_a0, penn = mc
     lce_idx, a_idx = idx
     n = info["n_nodes"]
     s0, s1 = info["s_slice"]
@@ -124,16 +136,23 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     act_states = st.actuator_model[:, s0:s1]
     lce = act_states[:, lce_idx]
     act = act_states[:, a_idx]
-    v_ce = (lce[1:] - lce[:-1]) / h
 
-    cur = st[: n - 1]
-    cur = cur.replace(actuator_model=act_states[: n - 1])
+    # The toolbox's muscle state s: contraction length along the tendon.
+    s = jnp.where(penn, jnp.sqrt(jnp.maximum(lce**2 - sin_a0**2, 0.0)), lce)
+    s_dot = (s[1:] - s[:-1]) / h                                  # forward difference, as statesd
+    cos_p = jnp.where(penn, s[:-1] / lce[:-1], 1.0)
+    lce_dot = s_dot * cos_p                                       # gait3d.c: Lcedot = sdot * cosp
+
+    cur = st[:n - 1]
+    cur = cur.replace(actuator_model=act_states[:n - 1])
     consts = settings["constants"]
     consts = consts.replace(actuator_model=consts.actuator_model[..., c0:c1])
-    F_ce = member.muscle_equations(cur, v_ce, consts, model)[0].T   # (nodes, muscles)
+    F_bio = member.muscle_equations(cur, lce_dot, consts, model)[0].T   # (nodes, muscles)
+    # biosym: Fmax (a F1 F2 + 0.001 Lcedot) cos(alpha); the toolbox's forceCE: Fmax (a F1 F2 cos(alpha) + 0.001 sdot)
+    F_ce = F_bio + fmax * 1e-3 * (s_dot - lce_dot * cos_p)
 
     edot = metabolics.bhargava_act_rate(
-        F_ce, act[:-1], lce[:-1], v_ce, fmax, lceopt, FT, width, info["epsilon"]
+        F_ce, act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, info["epsilon"]
     )
     rate = jnp.sum(jnp.mean(edot, axis=0)) / info["mass"]
     speed = jnp.linalg.norm(jnp.ravel(globals_.speed))
