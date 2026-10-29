@@ -1,0 +1,37 @@
+load average at start: (8.828125, 8.42578125, 7.48681640625)
+No actuators found in the OpenSim force set (only contact or other non-actuator forces present).
+Successfully translated OpenSim model to Biosym standard.
+Successfully translated OpenSim model to Biosym standard.
+ABA not registered: model has kinematically driven joints ['knee_angle_l_axis3', 'knee_angle_l_axis4', 'knee_angle_r_axis3', 'knee_angle_r_axis4', 'wrist_dev_l', 'wrist_dev_r', 'wrist_flex_l', 'wrist_flex_r']. Use the RNEA backend for forward simulation.
+Collocation warning in process collocation settings: Bounds are not correctly handled
+bounds.start_at_origin: q_pelvis_tx pinned at 0 at node 0
+Adding constraint: dynamics with weight 1.0, ncons=10850, nnz=6922400
+Adding constraint: periodicity with weight 1.0, ncons=341, nnz=682
+Adding constraint: discretization with weight 10, ncons=1650, nnz=6600
+Adding constraint: speed with weight 10, ncons=1, nnz=51
+Adding objective: cot_term with weight 1.0
+Adding objective: state_prior_term with weight 1.0
+Loading initial guess from file
+Found 154733 nonzeros in jacobian structure (34 samples, seed 0)
+2.23% of the (sparse) jacobian is nonzero
+0.07% of the full jacobian is nonzero
+
+== gait3d_muscle_16cp_baseline  (nodes 50, variables 17444) ==
+                                              first call   warm med   warm min
+constraints: all (confun)                          8.93s     7.68ms     7.39ms
+constraints: all Jacobian (COO)                    0.69s   436.61ms   392.11ms
+  constraint dynamics: value                       8.99s     8.46ms     7.34ms
+  constraint dynamics: Jacobian                   31.63s   432.51ms   414.75ms
+  constraint periodicity: value                    0.07s     0.01ms     0.01ms
+  constraint periodicity: Jacobian                 0.04s     0.02ms     0.02ms
+  constraint discretization: value                 0.08s     0.02ms     0.02ms
+  constraint discretization: Jacobian              0.11s     0.07ms     0.07ms
+  constraint speed: value                          0.03s     0.01ms     0.01ms
+  constraint speed: Jacobian                       0.03s     0.02ms     0.01ms
+objective: objfun                                  0.58s     2.81ms     2.32ms
+objective: gradfun                                 2.59s     5.07ms     4.25ms
+problem.constraints(x) [+glue]                     0.13s     7.87ms     7.11ms
+problem.jacobian(x) [+glue]                        0.82s   394.04ms   370.27ms
+problem.objective(x) [+glue]                       0.02s     2.11ms     2.03ms
+problem.gradient(x) [+glue]                        0.01s     4.44ms     4.13ms
+sum of the four problem-level calls (one each): 408.5 ms; load at end: (7.59912109375, 7.9365234375, 7.44287109375)

@@ -1,0 +1,14 @@
+load average at start: (5.75, 6.66455078125, 6.73974609375)
+Successfully translated OpenSim model to Biosym standard.
+ABA not registered: model has kinematically driven joints ['knee_angle_l_axis3', 'knee_angle_l_axis4', 'knee_angle_r_axis3', 'knee_angle_r_axis4', 'wrist_dev_l', 'wrist_dev_r', 'wrist_flex_l', 'wrist_flex_r']. Use the RNEA backend for forward simulation.
+
+== sipp_baseline  (nq=33, nvpn=160) ==
+                                                            compile+1st   warm med   warm min
+rnea fwd (plain)                                                  3.33s     0.31ms     0.23ms
+rnea_contact fwd                                                  3.98s     0.38ms     0.25ms
+rnea_contact jacobian (autodiff, wrt all states)                 16.51s     1.71ms     1.16ms
+dynamics node residual (conf_bwd)                                 4.07s     0.60ms     0.21ms
+dynamics node Jacobian (as in dynamics.get_jacobian)             15.71s     1.65ms     1.07ms
+x50 nodes: dynamics residual                                      5.22s     2.11ms     1.38ms
+x50 nodes: dynamics Jacobian                                     18.23s    17.56ms    14.66ms
+load average at end: (13.7060546875, 8.96337890625, 7.60595703125)

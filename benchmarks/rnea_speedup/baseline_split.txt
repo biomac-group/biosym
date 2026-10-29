@@ -1,0 +1,23 @@
+No actuators found in the OpenSim force set (only contact or other non-actuator forces present).
+Successfully translated OpenSim model to Biosym standard.
+Loading model from cache: 95761054faeff8e3b920c61ebe4c6f89329fd0c006dc092b1f3c71b1d569993b_x64_noeom_musclefit.cpkl
+Collocation warning in process collocation settings: Bounds are not correctly handled
+bounds.start_at_origin: q_pelvis_tx pinned at 0 at node 0
+Adding constraint: dynamics with weight 1.0, ncons=10850, nnz=6922400
+Adding constraint: periodicity with weight 1.0, ncons=341, nnz=682
+Adding constraint: discretization with weight 10, ncons=1650, nnz=6600
+Adding constraint: speed with weight 10, ncons=1, nnz=51
+Adding objective: cot_term with weight 1.0
+Adding objective: state_prior_term with weight 1.0
+Loading initial guess from file
+Found 154733 nonzeros in jacobian structure (34 samples, seed 0)
+2.23% of the (sparse) jacobian is nonzero
+0.07% of the full jacobian is nonzero
+load average at start: (7.9931640625, 7.7998046875, 7.4169921875)
+                                                      first call   warm med   warm min
+dynamics Jacobian, as in production (x49 nodes)           15.58s   398.11ms   350.45ms
+actuator model: tau Jacobian (x49)                         1.85s   309.42ms   286.62ms
+actuator model: tau value (x49)                            0.65s     5.28ms     5.14ms
+RNEA+contact only: Jacobian (x49)                         14.71s    15.83ms    14.41ms
+RNEA+contact only: value (x49)                             4.57s     0.93ms     0.75ms
+load average at end: (12.4931640625, 8.89404296875, 7.83154296875)
