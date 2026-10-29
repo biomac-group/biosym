@@ -34,7 +34,9 @@ class _Multi:
     def _member_slices(self):
         return [(self.models[0], 0, 6, 0, 0), (self.models[1], 6, 3, 0, 0)]
     def get_actuators(self):
-        return {"m1": {}, "m2": {}, **_Torques.actuators}
+        # The real MultiActuator cannot merge a muscle member's return value; the
+        # objective must not depend on it.
+        raise ValueError("dictionary update sequence element #0 has length 3; 2 is required")
 
 
 def _objective(**kwargs):

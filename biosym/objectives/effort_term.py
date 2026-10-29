@@ -150,6 +150,7 @@ class Objective(BaseObjective):
             raise ValueError("effort_term: select must be 'all', 'muscles' or 'torques'.")
         weighting = kwargs.get("weighting", "volumeweighted" if select == "muscles" else "equal")
         cols, names, volume, strength, scale = [], [], [], [], []
+        defs = {}
         for member, s0, _, _, _ in acts._member_slices():
             mc = getattr(member, "muscle_constants", None)
             is_muscle = mc is not None and "fmax" in mc and hasattr(member, "idx") and "a" in member.idx
@@ -158,6 +159,7 @@ class Objective(BaseObjective):
             if is_muscle:
                 cols += list(s0 + np.asarray(member.idx["a"], int))
                 names += list(member.names)
+                defs.update({n: {} for n in member.names})
                 fmax = np.asarray(mc["fmax"], float).ravel()
                 volume += list(fmax * np.asarray(mc["lceopt"], float).ravel())
                 strength += list(fmax)
@@ -166,6 +168,7 @@ class Objective(BaseObjective):
                 n = member.get_n_actuators()
                 cols += list(s0 + np.arange(n))
                 names += list(member.actuators.keys())
+                defs.update(member.actuators)
                 volume += [np.nan] * n
                 member_strength = list(_actuator_strengths(member, n))
                 strength += member_strength
@@ -188,7 +191,7 @@ class Objective(BaseObjective):
         else:
             raise ValueError(f"Unknown weighting '{weighting}'.")
         raw = np.asarray(raw, float).copy()
-        view = type("_Defs", (), {"actuators": acts.get_actuators()})()
+        view = type("_Defs", (), {"actuators": defs})()
         raw[_match_actuators(kwargs.get("exclude") or [], view, names)] = 0.0
         if np.any(raw < 0) or not np.isfinite(raw).all() or raw.sum() <= 0:
             raise ValueError("effort_term: weights must be finite, non-negative and not all zero.")
