@@ -1,6 +1,8 @@
 import os
 from functools import partial
 
+import re
+
 import jax
 import jax.numpy as jnp
 
@@ -171,6 +173,36 @@ def _warn_if_mirror_needs_sign_flips(names):
         )
 
 
+_SIDE_TOKEN = re.compile(r"_([lr])(?=_|$)")
+
+
+def _mirror_name(name):
+    """
+    Name of the left/right counterpart of a state, or None when it has no side.
+
+    The side is the last ``_l`` / ``_r`` token that ends the name or is followed
+    by another ``_``. Matching a bare ``"_l" in name`` would also hit stems such
+    as ``vas_lat``, ``lat_gas``, ``add_long`` and ``per_long``, and miss their
+    counterpart.
+
+    Parameters
+    ----------
+    name : str
+        State name, e.g. ``"Lce_vas_lat_r"`` or ``"q_hip_flexion_l"``.
+
+    Returns
+    -------
+    str or None
+        The name with that token swapped, or None if there is none.
+    """
+    matches = list(_SIDE_TOKEN.finditer(name))
+    if not matches:
+        return None
+    m = matches[-1]
+    swapped = "r" if m.group(1) == "l" else "l"
+    return name[: m.start()] + "_" + swapped + name[m.end():]
+
+
 def get_symmetry_indices(model):
     index_map = {}
     used = set()
@@ -185,26 +217,13 @@ def get_symmetry_indices(model):
     for i, name in enumerate(names):
         if i in used:
             continue
-        if "_l" in name:
-            mirror_name = name.replace("_l", "_r")
-            if mirror_name in names:
-                j = names.index(mirror_name)
-                index_map[i] = j
-                index_map[j] = i
-                used.add(i)
-                used.add(j)
-            else:
-                index_map[i] = i
-        elif "_r" in name:
-            mirror_name = name.replace("_r", "_l")
-            if mirror_name in names:
-                j = names.index(mirror_name)
-                index_map[i] = j
-                index_map[j] = i
-                used.add(i)
-                used.add(j)
-            else:
-                index_map[i] = i
+        mirror_name = _mirror_name(name)
+        if mirror_name is not None and mirror_name in names:
+            j = names.index(mirror_name)
+            index_map[i] = j
+            index_map[j] = i
+            used.add(i)
+            used.add(j)
         else:
             index_map[i] = i
 
