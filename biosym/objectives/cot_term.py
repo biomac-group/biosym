@@ -120,7 +120,7 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     c0, c1 = info["c_slice"]
 
     st = states[:n]
-    h = globals_.dur[0] / (n - 1)
+    h = jnp.ravel(globals_.dur)[0] / (n - 1)
     act_states = st.actuator_model[:, s0:s1]
     lce = act_states[:, lce_idx]
     act = act_states[:, a_idx]
@@ -136,7 +136,7 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
         F_ce, act[:-1], lce[:-1], v_ce, fmax, lceopt, FT, width, info["epsilon"]
     )
     rate = jnp.sum(jnp.mean(edot, axis=0)) / info["mass"]
-    speed = jnp.linalg.norm(globals_.speed)
+    speed = jnp.linalg.norm(jnp.ravel(globals_.speed))
     cot = (rate + 1.0) / speed / info["gravity"]
     if info["exponent"] == "log":
         return jnp.log(cot)
