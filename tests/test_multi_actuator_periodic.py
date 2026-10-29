@@ -55,3 +55,15 @@ def test_non_symmetric_wrap_is_identity_and_no_periodicity_is_none():
     assert np.asarray(multi._periodic_actuator_mirror(
         model, {"constraints": [{"name": "periodicity", "args": {"symmetry": False}}]})).tolist() == list(range(6))
     assert multi._periodic_actuator_mirror(model, {"constraints": [{"name": "dynamics"}]}) is None
+
+
+def test_nnz_counts_the_wrap_node_block_of_periodic_problems():
+    class Constrained(_Member):
+        def get_n_constraints(self, *args, **kwargs):
+            return 3
+
+    multi = MultiActuator([Constrained(["a_r", "a_l"])])
+    model = SimpleNamespace(opt_states=SimpleNamespace(size=lambda: 10))
+    # 50 nodes + the wrap node = 51 blocks, plus the duration column
+    assert multi.get_nnz(model, {"nnodes": 50, "nnodes_dur": 51}) == 3 * (51 * 10 + 1)
+    assert multi.get_nnz(model, {"nnodes": 50, "nnodes_dur": 50}) == 3 * (50 * 10 + 1)

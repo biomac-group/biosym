@@ -100,11 +100,14 @@ class MultiActuator:
         if n_constraints == 0:
             return 0
         nnodes = settings.get("nnodes")
+        # A periodic problem carries nnodes + 1 node blocks (nnodes_dur, the last one
+        # being the wrap node), and the constraint depends on all of them.
+        n_blocks = settings.get("nnodes_dur", nnodes)
         nvpn = model.opt_states.size()
         # +1 dur column only when nnodes > 1 (no time dimension/dur variable
         # exists for a single-node problem -- must match jacobian()'s own
         # nnodes==1 branch, which never adds one either).
-        return n_constraints * (nnodes * nvpn + (1 if nnodes > 1 else 0))
+        return n_constraints * (n_blocks * nvpn + (1 if nnodes > 1 else 0))
 
     # --- joints driven: union across members ---
     def get_actuated_joints(self):
@@ -258,7 +261,8 @@ class MultiActuator:
             axis=-1,
         )
         n_constraints = dense.shape[0]
-        dense = dense.reshape(n_constraints, nnodes * nvpn)
+        n_blocks = dense.shape[1]                      # nnodes, or nnodes + 1 when periodic
+        dense = dense.reshape(n_constraints, n_blocks * nvpn)
 
         if jac_globals is not None:
             # dur column: fixed index nnodes_dur * nvpn, same convention as
@@ -267,9 +271,9 @@ class MultiActuator:
             dur_col = nnodes_dur * nvpn
             dur_grad = jac_globals.dur.reshape(n_constraints, 1)
             dense = jnp.concatenate([dense, dur_grad], axis=-1)
-            col_idx = jnp.concatenate([jnp.arange(nnodes * nvpn), jnp.array([dur_col])])
+            col_idx = jnp.concatenate([jnp.arange(n_blocks * nvpn), jnp.array([dur_col])])
         else:
-            col_idx = jnp.arange(nnodes * nvpn)
+            col_idx = jnp.arange(n_blocks * nvpn)
 
         total_cols = col_idx.shape[0]
         rows = jnp.repeat(jnp.arange(n_constraints), total_cols)
