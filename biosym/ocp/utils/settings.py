@@ -311,6 +311,38 @@ def process_collocation_settings(model, settings):
         settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
         settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
 
+    # ------------------------------------------------------------------
+    # coordinate_ranges: narrow the range of coordinates at every node. Keys are
+    # coordinate names (with or without "q_") or fnmatch patterns such as
+    # "hip_flexion_*"; values are [lower, upper] in rad, or in degrees with
+    # bounds.coordinate_ranges_unit: deg. The model's own range is only ever
+    # narrowed, never widened. Use `fix` to pin a coordinate to one value.
+    # ------------------------------------------------------------------
+    ranges = settings["bounds"].get("coordinate_ranges") or {}
+    if ranges:
+        import fnmatch
+
+        factor = jnp.pi / 180.0 if settings["bounds"].get("coordinate_ranges_unit", "rad") == "deg" else 1.0
+        coord_names = [c.removeprefix("q_") for c in model.coordinates.names]
+        q_min = settings["bounds"]["min"].q
+        q_max = settings["bounds"]["max"].q
+        for pattern, (lo, hi) in ranges.items():
+            hits = [i for i, n in enumerate(coord_names) if fnmatch.fnmatch(n, pattern.removeprefix("q_"))]
+            if not hits:
+                raise ValueError(f"bounds.coordinate_ranges: '{pattern}' matches no coordinate. "
+                                 f"Available: {coord_names}")
+            for i in hits:
+                new_lo = jnp.maximum(q_min[:, i], float(lo) * factor)
+                new_hi = jnp.minimum(q_max[:, i], float(hi) * factor)
+                if bool(jnp.any(new_lo > new_hi)):
+                    raise ValueError(f"bounds.coordinate_ranges: [{lo}, {hi}] for {coord_names[i]} lies "
+                                     "outside the model range.")
+                q_min = q_min.at[:, i].set(new_lo)
+                q_max = q_max.at[:, i].set(new_hi)
+        settings["bounds"]["min"] = settings["bounds"]["min"].replace(q=q_min)
+        settings["bounds"]["max"] = settings["bounds"]["max"].replace(q=q_max)
+        print(f"bounds.coordinate_ranges: narrowed {len(ranges)} coordinate range(s)")
+
     if model.actuator_model.get_n_states() > 0:
         for bound in ["min", "max"]:
             settings["bounds"][bound] = settings["bounds"][bound].replace(

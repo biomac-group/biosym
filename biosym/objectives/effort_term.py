@@ -87,6 +87,12 @@ class Objective(BaseObjective):
         if self.u_ref <= 0:
             raise ValueError("effort_term: u_ref must be positive.")
 
+        self._columns = None
+        self._scale = None
+        if hasattr(self.model.actuators, "_member_slices"):
+            self._init_multi(kwargs)
+            return
+
         n_actuators = self.model.actuators.get_n_actuators()
         self.n_actuators = n_actuators
         muscle_constants = getattr(self.model.actuators, "muscle_constants", None)
@@ -130,6 +136,69 @@ class Objective(BaseObjective):
         self.weighting = weighting
         self.weights = jnp.asarray(raw / raw.sum())
 
+    def _init_multi(self, kwargs):
+        """Columns and weights for a model with several actuator groups.
+
+        A MultiActuator has no ``idx`` of its own, so the penalised columns and
+        weights are assembled per member: the activation slots of Hill-type
+        muscles, and the whole state block of torque-like members (one value per
+        actuator). ``select`` picks "muscles", "torques" or "all" (default).
+        """
+        acts = self.model.actuators
+        select = kwargs.get("select", "all")
+        if select not in ("all", "muscles", "torques"):
+            raise ValueError("effort_term: select must be 'all', 'muscles' or 'torques'.")
+        weighting = kwargs.get("weighting", "volumeweighted" if select == "muscles" else "equal")
+        cols, names, volume, strength, scale = [], [], [], [], []
+        for member, s0, _, _, _ in acts._member_slices():
+            mc = getattr(member, "muscle_constants", None)
+            is_muscle = mc is not None and "fmax" in mc and hasattr(member, "idx") and "a" in member.idx
+            if (select == "muscles" and not is_muscle) or (select == "torques" and is_muscle):
+                continue
+            if is_muscle:
+                cols += list(s0 + np.asarray(member.idx["a"], int))
+                names += list(member.names)
+                fmax = np.asarray(mc["fmax"], float).ravel()
+                volume += list(fmax * np.asarray(mc["lceopt"], float).ravel())
+                strength += list(fmax)
+                scale += [1.0] * len(fmax)
+            else:
+                n = member.get_n_actuators()
+                cols += list(s0 + np.arange(n))
+                names += list(member.actuators.keys())
+                volume += [np.nan] * n
+                member_strength = list(_actuator_strengths(member, n))
+                strength += member_strength
+                # The state of a coordinate actuator is its generalised force; the
+                # BioMAC toolbox penalises the normalised control (force / gear
+                # ratio). Divide by the gear ratio unless gear_normalized is false.
+                scale += member_strength if kwargs.get("gear_normalized", True) else [1.0] * n
+        if not cols:
+            raise ValueError(f"effort_term: no actuators selected by select='{select}'.")
+        if weighting == "volumeweighted":
+            if np.isnan(volume).any():
+                raise ValueError("weighting='volumeweighted' needs muscles only; use select='muscles'.")
+            raw = np.array(volume)
+        elif weighting == "equal":
+            raw = np.ones(len(cols))
+        elif weighting == "strength":
+            raw = np.array(strength)
+        elif weighting == "custom":
+            raw = _custom_weights(kwargs.get("weights"), names, kwargs.get("default_weight"))
+        else:
+            raise ValueError(f"Unknown weighting '{weighting}'.")
+        raw = np.asarray(raw, float).copy()
+        view = type("_Defs", (), {"actuators": acts.get_actuators()})()
+        raw[_match_actuators(kwargs.get("exclude") or [], view, names)] = 0.0
+        if np.any(raw < 0) or not np.isfinite(raw).all() or raw.sum() <= 0:
+            raise ValueError("effort_term: weights must be finite, non-negative and not all zero.")
+        self._columns = jnp.asarray(np.array(cols, int))
+        self._scale = jnp.asarray(np.array(scale, float))
+        self.n_actuators = len(cols)
+        self.actuator_names = names
+        self.weighting = weighting
+        self.weights = jnp.asarray(raw / raw.sum())
+
     def _get_info(self):
         """
         Get information about the objective function.
@@ -149,12 +218,14 @@ class Objective(BaseObjective):
             # (the commanded generalized force itself), so every slot is the
             # quantity to penalize.
             "range_actuators": (
-                self.model.actuators.idx["a"] if hasattr(self.model.actuators, "idx")
+                self._columns if self._columns is not None
+                else self.model.actuators.idx["a"] if hasattr(self.model.actuators, "idx")
                 else jnp.arange(self.n_actuators)
             ),
             "exponent": self.exponent,
             "speedweighting": self.speedweighting,
             "weights": self.weights,
+            "scale": self._scale if self._scale is not None else 1.0,
             "normalize": self.normalize,
             "u_ref": self.u_ref,
             "eps": self.eps,
@@ -187,7 +258,7 @@ def objfun(states_list, globals_dict, settings, info):
     # nnodes normalization must happen *after* the sum/power, not before --
     # dividing forces by nnodes first would raise nnodes to `exponent`'s
     # power too, the exact bug this comment warns against for dur.
-    forces = states_list.actuator_model[: settings["nnodes"], info["range_actuators"]]
+    forces = states_list.actuator_model[: settings["nnodes"], info["range_actuators"]] / info["scale"]
     # info["weights"] sums to 1 over actuators (volume-weighted or equal, see Objective.__init__),
     # matching BioMAC-Sim-Toolbox's effortTermMuscles.m: sum(weights' * X.^exponent) / nNodes.
     output = jnp.sum(jnp.abs(jnp.power(forces, info["exponent"])) * info["weights"][None, :]) / settings["nnodes"]

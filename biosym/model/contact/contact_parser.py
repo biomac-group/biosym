@@ -347,8 +347,35 @@ def _handle_huntcrossley(force, geo_objs, referenced):
     return groups
 
 
+def _handle_smooth_sphere_half_space(force, geo_objs, referenced):
+    """Read an OpenSim SmoothSphereHalfSpaceForce (one sphere on one half space,
+    Hertz + Hunt-Crossley) into a Hunt-Crossley group.
+
+    Mapped: stiffness (plane-strain modulus), dissipation, the three friction
+    coefficients, transition_velocity, and hertz_smoothing (as the depth
+    smoothing length 1 / hertz_smoothing). Not mapped: hunt_crossley_smoothing and
+    constant_contact_force; biosym smooths the dissipation factor with its own
+    constant (``eps_diss``).
+    """
+    p = force.get("parameters", {})
+    names = [p["socket_sphere"].split("/")[-1], p["socket_half_space"].split("/")[-1]]
+    geos = _resolve_geometries(names, geo_objs, force.get("name"), referenced)
+    params = {
+        "stiffness": float(p["stiffness"]),
+        "dissipation": float(p["dissipation"]),
+        "static_friction": float(p["static_friction"]),
+        "dynamic_friction": float(p["dynamic_friction"]),
+        "viscous_friction": float(p["viscous_friction"]),
+        "transition_velocity": float(p.get("transition_velocity", 0.01)),
+    }
+    if "hertz_smoothing" in p:
+        params["eps_depth"] = 1.0 / float(p["hertz_smoothing"])
+    return [("huntcrossley", _make_pairs(geos), params)]
+
+
 _OSIM_FORCE_HANDLERS = {
     "HuntCrossleyForce": _handle_huntcrossley,
+    "SmoothSphereHalfSpaceForce": _handle_smooth_sphere_half_space,
 }
 
 
@@ -374,7 +401,13 @@ def _parse_osim(contact_geometries, forces):
             "contact_parser: these contact geometries are not referenced by any "
             f"contact force and are inert (no force applied): {unreferenced}"
         )
-    return groups
+    # One force per sphere is how OpenSim lists them; forces with the same law and
+    # parameters form a single batched model here.
+    merged = {}
+    for law, pairs, params in groups:
+        key = (law, tuple(sorted(params.items())))
+        merged.setdefault(key, (law, [], params))[1].extend(pairs)
+    return list(merged.values())
 
 
 # ----------------------------------------------------------------------
