@@ -228,6 +228,13 @@ class BiosymModel:
                     # the base model/OSIM translation) -- it does not require "file".
                     if "scale" in actuators_cfg:
                         self._apply_actuator_scale_overrides(actuators_cfg["scale"])
+                    # Opt-in analytic Jacobian of the Millard/Thelen muscle torque. A
+                    # class-level switch read when the forward pass is traced, so it
+                    # applies to every muscle model built afterwards in this process.
+                    if "fast_torque_jacobian" in actuators_cfg:
+                        from biosym.model.actuators.actuator_models import millard2012
+
+                        millard2012.Millard2012.fast_torque_jacobian = bool(actuators_cfg["fast_torque_jacobian"])
                 if "joints" in cfg["model"]["additional_parameters"]:
                     # Two schemas share this block. Global defaults (jointK2, jointD,
                     # exclude) are applied after _create_dictionaries() builds the

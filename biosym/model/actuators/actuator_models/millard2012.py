@@ -1,3 +1,6 @@
+import os
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -242,6 +245,7 @@ class Millard2012(Hill2d):
                 "coeffs": jnp.array(coeffs),
                 "exponents": exp_j,
                 "exp_minus_one": jnp.maximum(exp_j - 1, 0),
+                "exp_minus_two": jnp.maximum(exp_j - 2, 0),
                 # Constant gather indices for pulling u_j^e out of the power
                 # table; built once here rather than per evaluation.
                 "gather_g": jnp.arange(n_g)[:, None, None],
@@ -415,6 +419,139 @@ class Millard2012(Hill2d):
 
         return self.L0 + Lm, moment_arm
 
+    # Opt-in analytic Jacobian of the joint torque (see forward). None: follow the
+    # environment variable BIOSYM_FAST_MUSCLE_JACOBIAN ("1"/"true"); a bool set here
+    # (or by `additional_parameters.actuators.fast_torque_jacobian` in the model
+    # yaml) wins. It is read when the forward pass is traced, so set it before the
+    # model is built.
+    fast_torque_jacobian = None
+
+    def _fast_torque_enabled(self):
+        flag = type(self).fast_torque_jacobian
+        if flag is None:
+            flag = os.environ.get("BIOSYM_FAST_MUSCLE_JACOBIAN", "").lower() in ("1", "true", "yes")
+        return bool(flag)
+
+    def _length_moment_arm_hessian(self, q):
+        """Muscle-tendon length, moment arms and the path polynomial's Hessian.
+
+        Same polynomial and conventions as `_length_and_moment_arm`; additionally
+        returns, per path group, ``d2Lm/dq_j dq_l`` so the derivative of the moment
+        arms (``dM_ij/dq_k = -d2Lm_i/dq_j dq_k``) is available in closed form.
+
+        Parameters
+        ----------
+        q : jax.Array
+            Coordinates ``(n_joints, n_samples)``.
+
+        Returns
+        -------
+        tuple
+            ``Lm`` ``(n_actuators, n_samples)``, ``moment_arm``
+            ``(n_actuators, n_joints, n_samples)`` and a list with one entry per
+            path group: ``(muscles, coord_index, hessian)`` with ``hessian`` of shape
+            ``(n_g, k, k, n_samples)``, zero in inactive slots.
+        """
+        n_samples = q.shape[-1]
+        dtype = jnp.result_type(q.dtype, self.L0.dtype)
+        Lm = jnp.zeros((self.n_actuators, n_samples), dtype=dtype)
+        moment_arm = jnp.zeros((self.n_actuators, self._n_joints, n_samples), dtype=dtype)
+        hessians = []
+        for grp in self._path_groups:
+            k = grp["n_crossed"]
+            members = grp["muscles"]
+            active = grp["coord_active"]                       # (n_g, k, 1)
+            u = (q[grp["coord_index"]] - grp["q0"]) * active
+            pows = _power_table(u, grp["max_degree"])
+            sel = pows[grp["gather_g"], grp["gather_coord"], grp["exponents"]]       # (n_g, T, k, n_s)
+            e = grp["exponents"][..., jnp.newaxis]
+            d1 = e * pows[grp["gather_g"], grp["gather_coord"], grp["exp_minus_one"]]
+            d2 = (e * (e - 1)) * pows[grp["gather_g"], grp["gather_coord"], grp["exp_minus_two"]]
+            Lm = Lm.at[members, :].add(
+                jnp.einsum("gt,gts->gs", grp["coeffs"], jnp.prod(sel, axis=2)), unique_indices=True)
+
+            for j in range(k):
+                prod_j = d1[:, :, j, :]
+                for i in range(k):
+                    if i != j:
+                        prod_j = prod_j * sel[:, :, i, :]
+                dLm_dq_j = jnp.einsum("gt,gts->gs", grp["coeffs"], prod_j)
+                moment_arm = moment_arm.at[members, grp["coord_index"][:, j], :].add(
+                    -dLm_dq_j * active[:, j, :], unique_indices=True)
+
+            rows = []
+            for j in range(k):
+                cols = []
+                for l in range(k):
+                    if j == l:
+                        prod = d2[:, :, j, :]
+                        others = [i for i in range(k) if i != j]
+                    else:
+                        prod = d1[:, :, j, :] * d1[:, :, l, :]
+                        others = [i for i in range(k) if i != j and i != l]
+                    for i in others:
+                        prod = prod * sel[:, :, i, :]
+                    cols.append(jnp.einsum("gt,gts->gs", grp["coeffs"], prod) * active[:, j, :] * active[:, l, :])
+                rows.append(jnp.stack(cols, axis=1))
+            hessians.append((members, grp["coord_index"], jnp.stack(rows, axis=1)))
+        return self.L0 + Lm, moment_arm, hessians
+
+    def _forward_fast(self, states, constants, model):
+        """Joint torque with an analytic derivative (see `forward`).
+
+        The torque is ``tau_j = sum_i M_ij(q) F_i(Lm_i(q), Lce_i)`` with the
+        tendon force ``F_i``. It depends on ``q`` and ``Lce`` only (not on the
+        activation or the fibre velocity), so its Jacobian is
+
+        * ``dtau_j/dLce_i = M_ij dF_i/dLce_i`` (one scalar per muscle times its
+          moment-arm row), and
+        * ``dtau_j/dq_k = -sum_i (H_i[j,k] F_i + M_ij M_ik dF_i/dLm_i)`` with ``H_i``
+          the Hessian of the path polynomial (``dLm_i/dq_k = -M_ik``).
+
+        A ``custom_jvp`` supplies exactly these coefficients, so reverse-mode
+        differentiation costs a few small contractions instead of differentiating
+        the path-polynomial gathers and scatters. Derivatives with respect to
+        ``constants`` are not propagated (the constants are closed over).
+        """
+        if states.q.ndim < 2:
+            q = states.q[:, jnp.newaxis]
+            Lce = states.actuator_model[self.idx["Lce"]][:, jnp.newaxis]
+        else:
+            q = states.q.T
+            Lce = states.actuator_model[:, self.idx["Lce"]].T
+
+        def tendon_force(Lm, Lce_):
+            zeros = jnp.zeros_like(Lce_)
+            return self._muscle_equations_from_length(Lm, Lce_, zeros, zeros, constants, model)[1]
+
+        def primal(q_, Lce_):
+            Lm, M, hessians = self._length_moment_arm_hessian(q_)
+            ones = jnp.ones_like(Lm)
+            F, dF_dLm = jax.jvp(lambda x: tendon_force(x, Lce_), (Lm,), (ones,))
+            _, dF_dLce = jax.jvp(lambda x: tendon_force(Lm, x), (Lce_,), (jnp.ones_like(Lce_),))
+            tau = jnp.einsum("ijt,it->tj", M, F)
+            return tau, M, F, dF_dLm, dF_dLce, hessians
+
+        @jax.custom_jvp
+        def torque(q_, Lce_):
+            return primal(q_, Lce_)[0]
+
+        @torque.defjvp
+        def torque_jvp(primals, tangents):
+            q_, Lce_ = primals
+            dq, dLce = tangents
+            tau, M, F, dF_dLm, dF_dLce, hessians = primal(q_, Lce_)
+            n_j, n_s = q_.shape
+            # sum_i M_ij M_ik dF_i/dLm_i, plus the Hessian term scattered per path group
+            jq = -jnp.einsum("ijt,it,ikt->jkt", M, dF_dLm, M)
+            for members, coord_index, hess in hessians:
+                contrib = -hess * F[members][:, None, None, :]
+                jq = jq.at[coord_index[:, :, None], coord_index[:, None, :], :].add(contrib)
+            dtau = jnp.einsum("jkt,kt->tj", jq, dq) + jnp.einsum("ijt,it,it->tj", M, dF_dLce, dLce)
+            return tau, dtau
+
+        return torque(q, Lce)
+
     def forward(self, states, constants, model, states_prev=None, h=None):
         """states_prev/h: the previous node's states and the step size to it,
         used to derive fiber velocity as a backward-Euler finite difference of
@@ -423,6 +560,10 @@ class Millard2012(Hill2d):
         non-periodic problem, a single-node equilibrium problem, or a caller
         outside the main dynamics-constraint evaluation) -- fiber velocity
         then falls back to zero, same as Hill2d."""
+        if self._fast_torque_enabled():
+            # The torque does not depend on the fibre velocity (only the tendon force
+            # enters), so states_prev and h play no role in it or in its Jacobian.
+            return self._forward_fast(states, constants, model)
         Lce = states.actuator_model[..., self.idx["Lce"]]
         if states_prev is not None:
             Lce_prev = states_prev.actuator_model[..., self.idx["Lce"]]
