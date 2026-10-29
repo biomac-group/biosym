@@ -30,6 +30,7 @@ class Constraint(BaseConstraint):
         self.nq = self.model.coordinates.n
         self.nvpn_opt = model.opt_states.size()
         self.qd_mirror = _periodic_qd_mirror(model, settings)
+        self.qd_sign = _periodic_qd_sign(model, settings)
         # Only meaningful at the periodic wrap node (states_prev = mirrored
         # last node): permutes that node's actuator_model block the same way
         # qd_mirror permutes qd, so Hill2d's fiber-velocity backward
@@ -62,7 +63,7 @@ class Constraint(BaseConstraint):
         modelfn_bwd = partial(conf_bwd, self.model)
         modelfn_zero = partial(conf_zero, self.model)
         modelfn_periodic = (
-            partial(conf_bwd, self.model, qd_prev_mirror=self.qd_mirror, actuator_prev_mirror=self.actuator_mirror)
+            partial(conf_bwd, self.model, qd_prev_mirror=self.qd_mirror, actuator_prev_mirror=self.actuator_mirror, qd_prev_sign=self.qd_sign)
             if self.qd_mirror is not None else None
         )
         return jax.jit(partial(
@@ -80,7 +81,7 @@ class Constraint(BaseConstraint):
         modelfn_zero = jax.jacobian(partial(conf_zero, self.model))
         modelfn_periodic = (
             jax.jacobian(
-                partial(conf_bwd, self.model, qd_prev_mirror=self.qd_mirror, actuator_prev_mirror=self.actuator_mirror),
+                partial(conf_bwd, self.model, qd_prev_mirror=self.qd_mirror, actuator_prev_mirror=self.actuator_mirror, qd_prev_sign=self.qd_sign),
                 argnums=(0, 1, 2),
             )
             if self.qd_mirror is not None else None
@@ -309,7 +310,20 @@ def _periodic_qd_mirror(model, settings):
     return None
 
 
-def conf_bwd(model, states, states_prev, h, constants, qd_prev_mirror=None, actuator_prev_mirror=None):
+def _periodic_qd_sign(model, settings):
+    """Sign of each qd entry under the periodic mirror (see periodicity.get_symmetry_signs), or None."""
+    for c in settings.get("constraints", []) or []:
+        if c.get("name") == "periodicity":
+            args = c.get("args") or {}
+            if args.get("symmetry", False) and args.get("mirror_negate"):
+                from biosym.constraints.periodicity import get_symmetry_signs
+
+                nq = model.coordinates.n
+                return jnp.array(get_symmetry_signs(model, args["mirror_negate"])[nq : 2 * nq])
+    return None
+
+
+def conf_bwd(model, states, states_prev, h, constants, qd_prev_mirror=None, actuator_prev_mirror=None, qd_prev_sign=None):
     """
     qdd is derived from a backward-Euler finite difference of qd,
     qdd = (qd - qd_prev) / h. If qd_prev_mirror is given (periodic wrap at
@@ -335,6 +349,8 @@ def conf_bwd(model, states, states_prev, h, constants, qd_prev_mirror=None, actu
     swapped between limbs.
     """
     qd_prev = states_prev.qd if qd_prev_mirror is None else states_prev.qd[qd_prev_mirror]
+    if qd_prev_sign is not None:
+        qd_prev = qd_prev * qd_prev_sign
     states = states.replace(qdd=(states.qd - qd_prev) / h)
     actuator_states_prev = (
         states_prev

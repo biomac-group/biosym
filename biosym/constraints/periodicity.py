@@ -4,6 +4,7 @@ from functools import partial
 import re
 
 import jax
+import numpy as np
 import jax.numpy as jnp
 
 from biosym.constraints.base_constraint import BaseConstraint
@@ -31,8 +32,12 @@ class Constraint(BaseConstraint):
 
         if args.get("symmetry", False):
             self.id_symmetry = jnp.array(get_symmetry_indices(self.model))
+            self.sign = jnp.array(get_symmetry_signs(self.model, args.get("mirror_negate")))
+            if args.get("mirror_negate") is None:
+                _warn_if_mirror_needs_sign_flips(_state_names(self.model))
         else:
             self.id_symmetry = jnp.arange(self.settings["nvpn"])
+            self.sign = jnp.ones(self.settings["nvpn"])
 
         self.adaptive_h = settings.get("adaptive_h", False)
 
@@ -57,7 +62,7 @@ class Constraint(BaseConstraint):
         :param states_list: Dictionary containing the current states.
         :return: The dynamics constraint function.
         """
-        return jax.jit(partial(confun, dims=self.dims, id_symmetry=self.id_symmetry))
+        return jax.jit(partial(confun, dims=self.dims, id_symmetry=self.id_symmetry, sign=self.sign))
 
     def get_jacobian(self):
         """
@@ -71,6 +76,7 @@ class Constraint(BaseConstraint):
                 jacobian_per,
                 dims=self.dims,
                 id_symmetry=self.id_symmetry,
+                sign=self.sign,
                 nnodes_dur=self.settings["nnodes_dur"],
                 settings=self.settings,
             )
@@ -95,7 +101,7 @@ class Constraint(BaseConstraint):
         )  # Each constraint has two non-zero entries (start and end of the periodicity)
 
 
-def confun(states_list, _, dims, id_symmetry):
+def confun(states_list, _, dims, id_symmetry, sign):
     """
     Evaluate the constraint function for adaptive step sizes.
     :param states_list: Dictionary containing the current states.
@@ -104,12 +110,11 @@ def confun(states_list, _, dims, id_symmetry):
     :param info: Information about the constraint function.
     :return: The evaluated constraint function.
     """
-    return (
-        states_list[0].flatten()[dims] - states_list[-1].flatten()[id_symmetry][dims]
-    )  # Example: periodicity constraint between first and last state
+    # first node = mirror of the last node: left/right permutation, times the sign of each entry
+    return states_list[0].flatten()[dims] - (sign * states_list[-1].flatten()[id_symmetry])[dims]
 
 
-def jacobian_per(states_list, _, dims, id_symmetry, nnodes_dur, settings):
+def jacobian_per(states_list, _, dims, id_symmetry, sign, nnodes_dur, settings):
     """
     Placeholder for the Jacobian of the constraint function.
 
@@ -127,7 +132,7 @@ def jacobian_per(states_list, _, dims, id_symmetry, nnodes_dur, settings):
             id_symmetry[dims] + states_list[0].size() * (nnodes_dur - 1),
         )
     )
-    d = jnp.concatenate((jnp.ones(len(dims), dtype=float), -jnp.ones(len(dims), dtype=float)))
+    d = jnp.concatenate((jnp.ones(len(dims), dtype=float), -sign[dims].astype(float)))
     return r, c, d
 
 
@@ -203,17 +208,24 @@ def _mirror_name(name):
     return name[: m.start()] + "_" + swapped + name[m.end():]
 
 
+def _state_names(model):
+    """Names of the per-node optimisation variables, in the order of the node vector."""
+    names = model.coordinates.names + model.speeds.names
+    contact = getattr(model, "contact_model", None)
+    if contact is not None and contact.get_n_states() > 0:
+        names = names + contact.state_vector
+    actuators = getattr(model, "actuator_model", None)
+    if actuators is not None and actuators.get_n_states() > 0:
+        names = names + actuators.state_vector
+    return names
+
+
 def get_symmetry_indices(model):
     index_map = {}
     used = set()
     # Reduced per-node layout: q, qd, gc_model, actuator_model (qdd/tau/
     # ext_forces/ext_torques are derived, not part of the optimization vector).
-    names = model.coordinates.names + model.speeds.names
-    if model.contact_model.get_n_states() > 0:
-        names = names + model.contact_model.state_vector
-    if model.actuator_model.get_n_states() > 0:
-        names = names + model.actuator_model.state_vector
-    _warn_if_mirror_needs_sign_flips(names)
+    names = _state_names(model)
     for i, name in enumerate(names):
         if i in used:
             continue
@@ -228,3 +240,96 @@ def get_symmetry_indices(model):
             index_map[i] = i
 
     return [index_map[i] for i in range(len(names))]
+
+
+def get_symmetry_signs(model, negate=None):
+    """
+    Sign of each per-node variable under the left/right mirror.
+
+    The mirror of a gait state is a left/right permutation (``get_symmetry_indices``)
+    times a sign per entry. For OpenSim-style gait models, whose left joint axes are
+    already defined mirrored, the paired coordinates keep their sign; what flips are
+    the unpaired frontal and transverse ones. Which ones those are depends on the model,
+    so they are given by name; :func:`mirror_pose_error` checks a choice against the
+    model's own forward kinematics.
+
+    Parameters
+    ----------
+    model : BiosymModel
+    negate : iterable of str, optional
+        Coordinate names (with or without the ``q_`` prefix) that change sign under the
+        mirror. Their velocities flip with them.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(nvpn,)`` array of +1 / -1 over the node vector (q, qd, contact states, actuator states).
+    """
+    names = _state_names(model)
+    flip = {str(n).removeprefix("q_") for n in (negate or [])}
+    known = {str(n).removeprefix("q_") for n in model.coordinates.names}
+    unknown = flip - known
+    if unknown:
+        raise ValueError(f"mirror_negate: not coordinates of this model: {sorted(unknown)}")
+    sign = np.ones(len(names))
+    for i, name in enumerate(names):
+        stem = name.removeprefix("q_").removeprefix("qd_")
+        if (name.startswith("q_") or name.startswith("qd_")) and stem in flip:
+            sign[i] = -1.0
+    return sign
+
+
+def mirror_pose_error(model, negate=None, n_samples=20, seed=0, lateral_axis=2):
+    """
+    Largest distance between a body and its partner's mirror image, over random poses.
+
+    A pose ``q`` is mirrored into ``q' = sign * q[permutation]``; the mirror is right when
+    every body's origin at ``q'`` is the reflection (``lateral_axis`` negated) of its
+    partner's origin at ``q``. Assumes y up, x forward, and that the left/right bodies
+    carry ``_l`` / ``_r`` suffixes.
+
+    Parameters
+    ----------
+    model : BiosymModel
+    negate : iterable of str, optional
+        Coordinates that flip sign, see :func:`get_symmetry_signs`.
+    n_samples : int
+        Number of random poses.
+    seed : int
+    lateral_axis : int
+        Index of the left/right axis of the ground frame.
+
+    Returns
+    -------
+    float
+        Maximum position error in metres.
+    """
+    names = [c.removeprefix("q_") for c in model.coordinates.names]
+    perm = []
+    for n in names:
+        partner = _mirror_name(n)
+        perm.append(names.index(partner) if partner in names else names.index(n))
+    nq = len(names)
+    sign = get_symmetry_signs(model, negate)[:nq]
+    rng = np.random.default_rng(seed)
+    q = rng.uniform(-0.5, 0.5, (n_samples, nq))
+    for i, n in enumerate(names):
+        if n.endswith(("_tx", "_ty", "_tz")):
+            q[:, i] = rng.uniform(-0.1, 0.1, n_samples)
+        elif n.startswith("knee_angle"):
+            q[:, i] = -rng.uniform(0.0, 1.2, n_samples)
+    body_names = list(model.fk_body_names)
+    partner_of = [body_names.index(_mirror_name(b)) if _mirror_name(b) in body_names else i for i, b in enumerate(body_names)]
+    reflect = np.ones(3)
+    reflect[lateral_axis] = -1.0
+
+    def origins(qq):
+        flat = np.asarray(model.run["FK"](model.default_states.replace(q=jnp.asarray(qq)), model.default_constants))
+        return flat.reshape(-1, 3)
+
+    worst = 0.0
+    for k in range(n_samples):
+        p = origins(q[k])
+        pm = origins(sign * q[k][perm])
+        worst = max(worst, float(np.abs(pm - p[partner_of] * reflect).max()))
+    return worst
