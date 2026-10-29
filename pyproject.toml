@@ -48,7 +48,11 @@ dependencies = [
     "pyyaml>=6.0.2",
     "sympy>=1.14.0",
     "tqdm>=4.67.1",
+    "viser>=1.1",
 ]
+
+[project.scripts]
+biosym-view = "biosym.results.viewer3d:main"
 
 [project.urls]
 Homepage = "https://github.com/biomac-group/biosym"
@@ -57,9 +61,6 @@ Repository = "https://github.com/biomac-group/biosym"
 Issues = "https://github.com/biomac-group/biosym/issues"
 
 [project.optional-dependencies]
-viewer = [
-    "viser>=1.0",
-]
 dashboard = [
     "dash>=3.3.0",
     "dash-ag-grid>=32.3.2",

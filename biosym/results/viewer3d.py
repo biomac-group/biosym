@@ -7,12 +7,20 @@ model's own forward kinematics (:class:`BodyKinematics`). The browser does the
 rendering (viser, three.js), so playback speed, orbiting and camera presets cost
 nothing in Python.
 
-Needs the optional dependency ``viser`` (``pip install biosym[viewer]``); the
-mesh loading and the pose computation need only numpy and jax.
+Use it from a solved problem with ``ocp.view()``, or on a saved result from the
+command line::
+
+    biosym-view result.pkl --cycles 3
+
+Without geometry files the model is drawn as a stick figure (body origins joined
+to their parents).
 """
 
 from __future__ import annotations
 
+import argparse
+import os
+import pickle
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -147,6 +155,82 @@ def pelvis_height_check(model, q):
 
 
 # ---------------------------------------------------------------------------
+# geometry lookup and motion
+# ---------------------------------------------------------------------------
+def find_geometry_dir(osim_file, geometry_dir=None):
+    """
+    Folder holding the ``.vtp``/mesh files of a model.
+
+    Parameters
+    ----------
+    osim_file : str or Path or None
+        The model file.
+    geometry_dir : str or Path, optional
+        Explicit folder; wins over everything else.
+
+    Returns
+    -------
+    Path or None
+        The first existing folder among the explicit one, ``$BIOSYM_GEOMETRY_DIR``,
+        ``<model folder>/Geometry`` and ``<model folder>/../Geometry``; None when
+        there is none (the viewer then draws a stick figure).
+    """
+    candidates = [geometry_dir, os.environ.get("BIOSYM_GEOMETRY_DIR")]
+    if osim_file:
+        folder = Path(osim_file).resolve().parent
+        candidates += [folder / "Geometry", folder.parent / "Geometry"]
+    for c in candidates:
+        if c and Path(c).is_dir():
+            return Path(c)
+    return None
+
+
+def motion_from_solution(solution, model, cycles=1):
+    """
+    Coordinates and times of a solution, tiled over several periodic cycles.
+
+    Parameters
+    ----------
+    solution : Solution or tuple or str or Path
+        The object returned by ``Collocation.solve``, a ``(states, globals)``
+        pair, or the path of a pickle written through ``settings.output.file``.
+    model : BiosymModel
+        Provides the coordinate order.
+    cycles : int
+        Number of repetitions. Each one starts one stride (the travelled distance
+        of ``pelvis_tx`` over the cycle) further along.
+
+    Returns
+    -------
+    tuple
+        Coordinates ``(frames, n_q)``, times ``(frames,)`` and a dict with
+        ``dur``, ``speed`` and ``nnodes``.
+    """
+    if isinstance(solution, (str, Path)):
+        with open(solution, "rb") as f:
+            solution = pickle.load(f)[0]
+    states, globals_ = (solution.states, solution.globals) if hasattr(solution, "states") else solution
+    q = np.asarray(states.q, dtype=float)
+    n = len(q)
+    dur = float(np.ravel(globals_.dur)[0]) if globals_ is not None else float(n)
+    speed = float(np.linalg.norm(np.ravel(globals_.speed))) if globals_ is not None else 0.0
+    h = dur / max(n - 1, 1)
+    tx = [c.removeprefix("q_") for c in model.coordinates.names].index("pelvis_tx")
+    stride = q[-1, tx] - q[0, tx] if n > 1 else 0.0
+    blocks = []
+    for c in range(max(int(cycles), 1)):
+        shift = np.zeros(q.shape[1])
+        shift[tx] = stride * c
+        blocks.append((q[:-1] if n > 1 else q) + shift)
+    if n > 1:
+        last = np.zeros(q.shape[1])
+        last[tx] = stride * (len(blocks) - 1)
+        blocks.append(q[-1:] + last)
+    q_all = np.concatenate(blocks)
+    return q_all, np.arange(len(q_all)) * h, {"dur": dur, "speed": speed, "nnodes": n}
+
+
+# ---------------------------------------------------------------------------
 # viewer
 # ---------------------------------------------------------------------------
 def _quat(R):
@@ -155,9 +239,9 @@ def _quat(R):
     return SO3.from_matrix(R).wxyz
 
 
-def view(model, q, times, meshes, grf=None, port=8080, loop=True, title="biosym"):
+class Viewer:
     """
-    Serve an interactive viewer of a motion at ``http://localhost:<port>``.
+    Browser viewer of a motion (viser server).
 
     Parameters
     ----------
@@ -165,99 +249,167 @@ def view(model, q, times, meshes, grf=None, port=8080, loop=True, title="biosym"
     q : array-like
         Coordinates ``(frames, n_q)``.
     times : array-like
-        Time of each frame in seconds ``(frames,)``.
-    meshes : list of dict
-        From :func:`load_model_meshes`.
-    grf : dict, optional
-        ``{"origin": (frames, k, 3), "force": (frames, k, 3)}`` ground reaction
-        arrows (force in N, origin in m); drawn as line segments.
+        Time of each frame in seconds.
+    meshes : list of dict, optional
+        From :func:`load_model_meshes`. Empty or None draws a stick figure.
     port : int
         Port of the web server.
     loop : bool
         Restart at the end of the motion.
     title : str
-        Label shown in the control panel.
+        Label of the control panel.
+
+    Notes
+    -----
+    Controls: play/pause, playback speed, frame slider, camera presets (side,
+    front, top, iso) and a follow-pelvis switch; the camera can always be orbited
+    with the mouse.
+    """
+
+    PRESETS = {"side": (0.0, 0.9, 3.5), "front": (3.5, 0.9, 0.0), "top": (0.0, 4.5, 0.01), "iso": (2.5, 1.6, 2.5)}
+
+    def __init__(self, model, q, times, meshes=None, port=8080, loop=True, title="biosym"):
+        import viser
+
+        self.times = np.asarray(times, dtype=float)
+        self.names, self.R, self.p = body_poses(model, np.asarray(q, dtype=float))
+        self.index = {n: i for i, n in enumerate(self.names)}
+        self.loop = loop
+        self.n = len(self.times)
+        self.pelvis = self.index.get("pelvis", 0)
+
+        self.server = viser.ViserServer(port=port)
+        self.server.scene.set_up_direction("+y")
+        self.server.scene.add_grid("/ground", width=6.0, height=6.0, plane="xz", position=(0.0, 0.0, 0.0))
+
+        self._meshes = []
+        for m in meshes or []:
+            if m["body"] in self.index:
+                h = self.server.scene.add_mesh_simple(
+                    f"/model/{m['body']}/{m['name']}", vertices=m["vertices"], faces=m["faces"],
+                    color=(214, 204, 184), flat_shading=False)
+                self._meshes.append((h, self.index[m["body"]]))
+        self._bones = None
+        if not self._meshes:
+            from biosym.results.data import _body_parents
+
+            parents = _body_parents(model)
+            self._bones = [(self.index[c], self.index[u]) for c, u in parents.items()
+                           if c in self.index and u in self.index]
+
+        with self.server.gui.add_folder(title):
+            self.play = self.server.gui.add_checkbox("Play", True)
+            self.speed = self.server.gui.add_slider("Speed", min=0.05, max=2.0, step=0.05, initial_value=1.0)
+            self.frame = self.server.gui.add_slider("Frame", min=0, max=max(self.n - 1, 1), step=1, initial_value=0)
+            self.follow = self.server.gui.add_checkbox("Follow pelvis", False)
+            self._camera = self.server.gui.add_button_group("Camera", tuple(self.PRESETS))
+
+        @self._camera.on_click
+        def _(_event):
+            for client in self.server.get_clients().values():
+                self._aim(client, self._camera.value)
+
+        self.show(0)
+
+    def _target(self):
+        t = self.p[int(self.frame.value), self.pelvis] if self.follow.value else np.array([0.0, 0.9, 0.0])
+        return np.array([t[0], 0.9, t[2]])
+
+    def _aim(self, client, name):
+        target = self._target()
+        client.camera.position = np.asarray(self.PRESETS[name]) + np.array([target[0], 0.0, target[2]])
+        client.camera.look_at = tuple(target)
+
+    def show(self, k):
+        """Display frame ``k``."""
+        for h, bi in self._meshes:
+            h.wxyz = _quat(self.R[k, bi])
+            h.position = self.p[k, bi]
+        if self._bones:
+            seg = np.array([[self.p[k, a], self.p[k, b]] for a, b in self._bones], dtype=np.float32)
+            self.server.scene.add_line_segments("/stick", points=seg, colors=(60, 60, 60), thickness=3.0, thickness_units="screen")
+
+    def serve(self):
+        """Run the playback loop until interrupted."""
+        last, k = time.perf_counter(), 0.0
+        dt_frame = max(float(np.median(np.diff(self.times))) if self.n > 1 else 1.0, 1e-6)
+        while True:
+            now = time.perf_counter()
+            dt, last = now - last, now
+            if self.play.value and self.n > 1:
+                k += dt * self.speed.value / dt_frame
+                if k >= self.n - 1:
+                    k = 0.0 if self.loop else float(self.n - 1)
+                self.frame.value = int(k)
+            else:
+                k = float(self.frame.value)
+            self.show(int(self.frame.value))
+            if self.follow.value:
+                for client in self.server.get_clients().values():
+                    client.camera.look_at = tuple(self._target())
+            time.sleep(1 / 30)
+
+    def close(self):
+        """Stop the web server."""
+        self.server.stop()
+
+
+def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym"):
+    """
+    Open the viewer on a solved problem.
+
+    Parameters
+    ----------
+    model : BiosymModel
+    solution : Solution or tuple or str or Path
+        See :func:`motion_from_solution`.
+    cycles : int
+        Periodic cycles to play.
+    geometry_dir : str or Path, optional
+        Mesh folder; found automatically next to the model when omitted, with a
+        stick-figure fallback.
+    port : int
+    block : bool
+        Run the playback loop (until Ctrl+C) instead of returning the viewer.
+    title : str
 
     Returns
     -------
-    viser.ViserServer
-        The running server. The call blocks until interrupted when used from a
-        script via :func:`serve_forever`.
+    Viewer
+        The viewer when ``block`` is False.
     """
-    import viser
-
-    q = np.asarray(q, dtype=float)
-    times = np.asarray(times, dtype=float)
-    names, R, p = body_poses(model, q)
-    index = {n: i for i, n in enumerate(names)}
-    nframes = len(q)
-
-    server = viser.ViserServer(port=port)
-    server.scene.set_up_direction("+y")
-    server.scene.add_grid("/ground", width=6.0, height=6.0, plane="xz", position=(0.0, 0.0, 0.0))
-
-    handles = []
-    palette = (0.84, 0.80, 0.72)
-    for m in meshes:
-        if m["body"] not in index:
-            continue
-        h = server.scene.add_mesh_simple(
-            f"/model/{m['body']}/{m['name']}", vertices=m["vertices"], faces=m["faces"],
-            color=tuple(int(255 * c) for c in palette), flat_shading=False)
-        handles.append((h, index[m["body"]]))
-
-    def show(k):
-        for h, bi in handles:
-            h.wxyz = _quat(R[k, bi])
-            h.position = p[k, bi]
-        if grf is not None:
-            seg = np.stack([grf["origin"][k], grf["origin"][k] + grf["force"][k] / 700.0], axis=1)
-            server.scene.add_line_segments("/grf", points=seg, colors=(220, 40, 40), line_width=4.0)
-
-    with server.gui.add_folder(title):
-        play = server.gui.add_checkbox("Play", True)
-        speed = server.gui.add_slider("Speed", min=0.05, max=2.0, step=0.05, initial_value=1.0)
-        frame = server.gui.add_slider("Frame", min=0, max=max(nframes - 1, 1), step=1, initial_value=0)
-        follow = server.gui.add_checkbox("Follow pelvis", False)
-        view_btn = server.gui.add_button_group("Camera", ("side", "front", "top", "iso"))
-
-    pelvis = index.get("pelvis", 0)
-    presets = {"side": (0.0, 0.9, 3.5), "front": (3.5, 0.9, 0.0), "top": (0.0, 4.5, 0.01), "iso": (2.5, 1.6, 2.5)}
-
-    def aim(client, name):
-        target = p[int(frame.value), pelvis] if follow.value else np.array([0.0, 0.9, 0.0])
-        client.camera.position = np.asarray(presets[name]) + np.array([target[0], 0.0, target[2]])
-        client.camera.look_at = (target[0], 0.9, target[2])
-
-    @view_btn.on_click
-    def _(event):
-        for client in server.get_clients().values():
-            aim(client, view_btn.value)
-
-    show(0)
-    server._biosym_state = (play, speed, frame, follow, pelvis, p, times, loop, show)
-    return server
+    q, t, _ = motion_from_solution(solution, model, cycles)
+    folder = find_geometry_dir(getattr(model, "osim_file", None), geometry_dir)
+    meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
+    viewer = Viewer(model, q, t, meshes, port=port, title=title)
+    print(f"Viewer at http://localhost:{port}" + ("" if meshes else "  (no geometry found: stick figure)"))
+    if not block:
+        return viewer
+    try:
+        viewer.serve()
+    except KeyboardInterrupt:
+        viewer.close()
+    return viewer
 
 
-def serve_forever(server):
-    """Drive the playback loop of a server returned by :func:`view`."""
-    play, speed, frame, follow, pelvis, p, times, loop, show = server._biosym_state
-    n = len(times)
-    last = time.perf_counter()
-    k = 0.0
-    while True:
-        now = time.perf_counter()
-        dt, last = now - last, now
-        if play.value and n > 1:
-            k += dt * speed.value / max(np.median(np.diff(times)), 1e-6)
-            if k >= n - 1:
-                k = 0.0 if loop else n - 1
-            frame.value = int(k)
-        else:
-            k = float(frame.value)
-        show(int(frame.value))
-        if follow.value:
-            for client in server.get_clients().values():
-                t = p[int(frame.value), pelvis]
-                client.camera.look_at = (t[0], 0.9, t[2])
-        time.sleep(1 / 30)
+def main(argv=None):
+    """Command line entry point: ``biosym-view RESULT.pkl``."""
+    ap = argparse.ArgumentParser(prog="biosym-view", description="View a saved solution in the browser.")
+    ap.add_argument("result", help="pickle written through settings.output.file")
+    ap.add_argument("--model", help="model definition (default: the one saved with the result)")
+    ap.add_argument("--geometry", help="folder with the .vtp meshes")
+    ap.add_argument("--cycles", type=int, default=3)
+    ap.add_argument("--port", type=int, default=8080)
+    args = ap.parse_args(argv)
+
+    from biosym.model.model import BiosymModel
+
+    with open(args.result, "rb") as f:
+        saved = pickle.load(f)
+    model = BiosymModel(args.model or saved[2]["settings"]["model"], compile_eom=False)
+    view_solution(model, saved[0], cycles=args.cycles, geometry_dir=args.geometry,
+                  port=args.port, title=Path(args.result).stem)
+
+
+if __name__ == "__main__":
+    main()

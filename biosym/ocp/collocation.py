@@ -546,6 +546,37 @@ class Collocation:
                       "the solution is returned and can be saved with ocp.save_results().")
         return self.solution
 
+    def view(self, solution=None, cycles=3, geometry_dir=None, port=8080, block=True):
+        """
+        Play a solution in the browser (3D viewer).
+
+        Parameters
+        ----------
+        solution : Solution or tuple, optional
+            Defaults to the solution of the last ``solve``.
+        cycles : int
+            Periodic cycles to play.
+        geometry_dir : str or Path, optional
+            Folder with the model's ``.vtp`` meshes; found next to the model when
+            omitted, with a stick-figure fallback.
+        port : int
+            Port of the web server (http://localhost:<port>).
+        block : bool
+            Keep playing until interrupted; with False the viewer is returned.
+
+        Returns
+        -------
+        Viewer
+            See :class:`biosym.results.viewer3d.Viewer`.
+        """
+        from biosym.results import viewer3d
+
+        solution = solution if solution is not None else self.solution
+        if solution is None:
+            raise ValueError("Nothing to view: solve the problem or pass a solution.")
+        return viewer3d.view_solution(self.model, solution, cycles=cycles, geometry_dir=geometry_dir,
+                                      port=port, block=block, title=self.settings.get("name", "biosym"))
+
     def save_results(self, path=None, solution=None, **kwargs):
         """
         Write the report and result files for a solution.
