@@ -78,9 +78,11 @@ def load_model_meshes(osim_file, geometry_dir, skip=("checkered_floor",)):
     Parameters
     ----------
     osim_file : str or Path
-        Model file; each ``Body`` lists ``DisplayGeometry`` entries with a
-        ``geometry_file``, ``transform`` (three body-fixed XYZ rotations in rad,
-        then three translations) and ``scale_factors``.
+        Model file, OpenSim 3.x (each ``Body`` lists ``DisplayGeometry`` entries
+        with ``geometry_file``, ``transform`` -- three body-fixed XYZ rotations in
+        rad, then three translations -- and ``scale_factors``) or 4.x
+        (``attached_geometry`` / ``Mesh`` with ``mesh_file`` and
+        ``scale_factors``, attached to the body itself).
     geometry_dir : str or Path
         Folder holding the ``.vtp`` files.
     skip : iterable of str
@@ -95,25 +97,37 @@ def load_model_meshes(osim_file, geometry_dir, skip=("checkered_floor",)):
     geometry_dir = Path(geometry_dir)
     root = ET.parse(osim_file).getroot()
     meshes = []
+
+    def add(body_name, fname, scale, transform):
+        fname = (fname or "").strip()
+        if not fname or Path(fname).stem in skip or not (geometry_dir / fname).exists():
+            return
+        v, f = read_vtp(geometry_dir / fname)
+        R = uf.rotation_matrix_xyz(transform[:3])
+        v = (v * scale) @ np.asarray(R).T + transform[3:]
+        meshes.append({"name": Path(fname).stem, "body": body_name,
+                       "vertices": v.astype(np.float32), "faces": f.astype(np.int32)})
+
+    def floats(text, default):
+        return np.array((text or default).split(), dtype=float)
+
     for body in root.iter("Body"):
+        # OpenSim 3.x: VisibleObject / DisplayGeometry, with its own transform.
         vis = body.find("VisibleObject")
-        if vis is None:
-            continue
-        body_scale = np.array((vis.findtext("scale_factors") or "1 1 1").split(), dtype=float)
-        for dg in vis.iter("DisplayGeometry"):
-            fname = (dg.findtext("geometry_file") or "").strip()
-            if not fname or Path(fname).stem in skip:
-                continue
-            path = geometry_dir / fname
-            if not path.exists():
-                continue
-            v, f = read_vtp(path)
-            scale = np.array((dg.findtext("scale_factors") or "1 1 1").split(), dtype=float) * body_scale
-            tr = np.array((dg.findtext("transform") or "0 0 0 0 0 0").split(), dtype=float)
-            R = uf.rotation_matrix_xyz(tr[:3])
-            v = (v * scale) @ np.asarray(R).T + tr[3:]
-            meshes.append({"name": Path(fname).stem, "body": body.get("name"),
-                           "vertices": v.astype(np.float32), "faces": f.astype(np.int32)})
+        if vis is not None:
+            body_scale = floats(vis.findtext("scale_factors"), "1 1 1")
+            for dg in vis.iter("DisplayGeometry"):
+                add(body.get("name"), dg.findtext("geometry_file"),
+                    floats(dg.findtext("scale_factors"), "1 1 1") * body_scale,
+                    floats(dg.findtext("transform"), "0 0 0 0 0 0"))
+        # OpenSim 4.x: attached_geometry / Mesh, expressed in the body frame
+        # (socket_frame ".." is the body itself).
+        for mesh in body.findall("attached_geometry/Mesh"):
+            frame = (mesh.findtext("socket_frame") or "..").strip()
+            if frame not in ("..", "", "/bodyset/" + str(body.get("name"))):
+                continue          # attached to an offset frame; not supported
+            add(body.get("name"), mesh.findtext("mesh_file"),
+                floats(mesh.findtext("scale_factors"), "1 1 1"), np.zeros(6))
     return meshes
 
 

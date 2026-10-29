@@ -33,3 +33,17 @@ def test_different_parameters_stay_separate():
     forces = [_force(0), _force(1, stiffness="2e6")]
     model = cp.get_from_osim(_geos(2), forces)
     assert len(model.models) == 2
+
+
+def test_xml_override_carries_smoothing_constants(tmp_path):
+    """An extra contact XML can set the smoothing constants the .osim cannot hold."""
+    xml = tmp_path / "contact.xml"
+    xml.write_text("""<ground_contact_model force_law="huntcrossley">
+  <default><contact_point name="default" body="default" pos="0 0 0" stiffness="1e6" dissipation="2"
+    static_friction="0.8" dynamic_friction="0.8" viscous_friction="0.5" transition_velocity="0.2" eps_depth="1e-3"/></default>
+  <geometry type="ContactSphere" name="s0" body="calcn_r" pos="0 -0.01 0" radius="0.032"/>
+  <geometry type="ContactSphere" name="s1" body="calcn_r" pos="0.1 -0.01 0" radius="0.032"/>
+</ground_contact_model>""")
+    model = cp.get_from_xml(str(xml))
+    assert isinstance(model, HuntCrossley) and len(model.pairs) == 2
+    assert model.eps_depth == 1e-3 and model.c == 2.0

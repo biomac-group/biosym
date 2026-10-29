@@ -110,3 +110,19 @@ def test_viewer_serves_stick_figure_without_geometry(pendulum):
         assert viewer.n == 5
     finally:
         viewer.close()
+
+
+OSIM4 = """<OpenSimDocument Version="40600"><Model><BodySet><objects>
+ <Body name="link"><attached_geometry>
+   <Mesh name="g1"><socket_frame>..</socket_frame><scale_factors>2 2 2</scale_factors><mesh_file>quad.vtp</mesh_file></Mesh>
+   <Mesh name="g2"><socket_frame>../offset_frame</socket_frame><scale_factors>1 1 1</scale_factors><mesh_file>quad.vtp</mesh_file></Mesh>
+ </attached_geometry></Body></objects></BodySet></Model></OpenSimDocument>
+"""
+
+
+def test_load_model_meshes_reads_opensim4_attached_geometry(tmp_path):
+    (tmp_path / "quad.vtp").write_text(VTP)
+    (tmp_path / "m4.osim").write_text(OSIM4)
+    meshes = V.load_model_meshes(tmp_path / "m4.osim", tmp_path)
+    assert len(meshes) == 1                                   # the offset-frame mesh is not supported
+    np.testing.assert_allclose(meshes[0]["vertices"].max(axis=0), [2.0, 2.0, 0.0])

@@ -315,7 +315,8 @@ def process_collocation_settings(model, settings):
     # coordinate_ranges: narrow the range of coordinates at every node. Keys are
     # coordinate names (with or without "q_") or fnmatch patterns such as
     # "hip_flexion_*"; values are [lower, upper] in rad, or in degrees with
-    # bounds.coordinate_ranges_unit: deg. The model's own range is only ever
+    # bounds.coordinate_ranges_unit: deg (translations -- *_tx, *_ty, *_tz and
+    # *_slide -- stay in metres either way). The model's own range is only ever
     # narrowed, never widened. Use `fix` to pin a coordinate to one value.
     # ------------------------------------------------------------------
     ranges = settings["bounds"].get("coordinate_ranges") or {}
@@ -332,8 +333,9 @@ def process_collocation_settings(model, settings):
                 raise ValueError(f"bounds.coordinate_ranges: '{pattern}' matches no coordinate. "
                                  f"Available: {coord_names}")
             for i in hits:
-                new_lo = jnp.maximum(q_min[:, i], float(lo) * factor)
-                new_hi = jnp.minimum(q_max[:, i], float(hi) * factor)
+                f = 1.0 if coord_names[i].endswith(("_tx", "_ty", "_tz", "_slide")) else factor
+                new_lo = jnp.maximum(q_min[:, i], float(lo) * f)
+                new_hi = jnp.minimum(q_max[:, i], float(hi) * f)
                 if bool(jnp.any(new_lo > new_hi)):
                     raise ValueError(f"bounds.coordinate_ranges: [{lo}, {hi}] for {coord_names[i]} lies "
                                      "outside the model range.")

@@ -297,6 +297,10 @@ def _read_xml_force_params(force_law, attr):
             ("dynamic_friction", float(attr("dynamic_friction", attr("mu", 0.0)))),
             ("viscous_friction", float(attr("viscous_friction", 0.0))),
             ("transition_velocity", float(attr("transition_velocity", 0.01))),
+        ) + tuple(
+            # Smoothing constants; absent means the model-scaled defaults of
+            # HuntCrossley.process_eom. Present, they override those defaults.
+            (key, float(attr(key))) for key in ("eps_depth", "eps_diss", "grad_bias") if attr(key) is not None
         )
     raise ValueError(
         f"Force law '{force_law}' is not readable from xml. Add a reader in "
