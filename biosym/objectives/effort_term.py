@@ -175,7 +175,15 @@ class Objective(BaseObjective):
                 # The state of a coordinate actuator is its generalised force; the
                 # BioMAC toolbox penalises the normalised control (force / gear
                 # ratio). Divide by the gear ratio unless gear_normalized is false.
-                scale += member_strength if kwargs.get("gear_normalized", True) else [1.0] * n
+                gear = kwargs.get("gear")
+                if gear is not None:
+                    # Explicit gear ratio (scalar, or {actuator: ratio}). Needed when the
+                    # model file has folded the gear into the control bounds, so the
+                    # actuator's own optimal_force reads 1.
+                    names_here = list(member.actuators.keys())
+                    scale += [float(gear[a]) if isinstance(gear, dict) else float(gear) for a in names_here]
+                else:
+                    scale += member_strength if kwargs.get("gear_normalized", True) else [1.0] * n
         if not cols:
             raise ValueError(f"effort_term: no actuators selected by select='{select}'.")
         if weighting == "volumeweighted":
