@@ -57,6 +57,9 @@ Repository = "https://github.com/biomac-group/biosym"
 Issues = "https://github.com/biomac-group/biosym/issues"
 
 [project.optional-dependencies]
+viewer = [
+    "viser>=1.0",
+]
 dashboard = [
     "dash>=3.3.0",
     "dash-ag-grid>=32.3.2",
