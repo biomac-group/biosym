@@ -17,7 +17,7 @@ def gait3d():
 
 def test_true_mirror_is_exact(gait3d):
     # permutation plus the five unpaired frontal/transverse coordinates negated
-    assert mirror_pose_error(gait3d, NEGATE) < 1e-9
+    assert mirror_pose_error(gait3d, NEGATE) < 1e-5      # float32 in the test environment
 
 
 def test_permutation_alone_is_not_a_mirror(gait3d):
