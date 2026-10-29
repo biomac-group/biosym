@@ -419,8 +419,9 @@ class Millard2012(Hill2d):
 
         return self.L0 + Lm, moment_arm
 
-    # Opt-in analytic Jacobian of the joint torque (see forward). None: follow the
-    # environment variable BIOSYM_FAST_MUSCLE_JACOBIAN ("1"/"true"); a bool set here
+    # Analytic Jacobian of the joint torque (see forward), on by default. None: follow
+    # the environment variable BIOSYM_FAST_MUSCLE_JACOBIAN ("0"/"false"/"no" turn it
+    # off, anything else or unset leaves it on); a bool set here
     # (or by `additional_parameters.actuators.fast_torque_jacobian` in the model
     # yaml) wins. It is read when the forward pass is traced, so set it before the
     # model is built.
@@ -429,7 +430,7 @@ class Millard2012(Hill2d):
     def _fast_torque_enabled(self):
         flag = type(self).fast_torque_jacobian
         if flag is None:
-            flag = os.environ.get("BIOSYM_FAST_MUSCLE_JACOBIAN", "").lower() in ("1", "true", "yes")
+            flag = os.environ.get("BIOSYM_FAST_MUSCLE_JACOBIAN", "1").lower() not in ("0", "false", "no")
         return bool(flag)
 
     def _length_moment_arm_hessian(self, q):

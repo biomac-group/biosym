@@ -96,6 +96,8 @@ def test_environment_variable_switches_it_on(monkeypatch):
     act = Thelen2003(_muscle_dicts(n=2), JOINTS)
     monkeypatch.setattr(Millard2012, "fast_torque_jacobian", None)
     monkeypatch.delenv("BIOSYM_FAST_MUSCLE_JACOBIAN", raising=False)
+    assert act._fast_torque_enabled()                                  # on by default
+    monkeypatch.setenv("BIOSYM_FAST_MUSCLE_JACOBIAN", "0")
     assert not act._fast_torque_enabled()
     monkeypatch.setenv("BIOSYM_FAST_MUSCLE_JACOBIAN", "1")
     assert act._fast_torque_enabled()
