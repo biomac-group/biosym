@@ -6,6 +6,9 @@ build-backend = "setuptools.build_meta"
 include = ["biosym*"]
 exclude = ["docs*", "example_data*", "notebooks*", "htmlcov*", "tests*"]
 
+[tool.setuptools.package-data]
+biosym = ["data/priors/*.npz"]
+
 [project]
 name = "biosym"
 version = "0.1.12"

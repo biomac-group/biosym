@@ -7,4 +7,6 @@ __all__ = ["acceleration_term",
            "track_markers", 
            "manipulability_term", 
            "joint_limit_term",
-           "positive_work_term",]
+           "positive_work_term",
+           "state_prior_term",
+           "cot_term",]

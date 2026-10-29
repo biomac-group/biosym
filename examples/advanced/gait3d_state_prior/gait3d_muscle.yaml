@@ -1,0 +1,13 @@
+model:
+  # BioMAC's gait3d_pelvis213 with its own ForceSet: 92 Thelen2003 muscles on the
+  # legs and trunk plus 10 CoordinateActuators on the arms. Needs
+  # fit_muscle_paths: true in the collocation config.
+  name: ../../../tests/models/gait3d_pelvis213.osim
+  additional_parameters:
+    ground_contact:
+      replace_existing: true
+      # resolved relative to the .osim
+      file: "../../examples/advanced/gait3d_state_prior/gait3d_contact_points.xml"
+    joints:
+      jointK2: 5000  # BioMAC Gait3d.initModel
+      jointD: 1
