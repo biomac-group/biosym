@@ -48,13 +48,13 @@ ln -s $HOME/.local/hsl/lib/libhsl_subset.dylib $HOME/.local/hsl/lib/libhsl.dylib
 
 biosym picks the library up automatically from `~/.local/hsl/lib`,
 `/usr/local/lib`, `/opt/homebrew/lib` or `/opt/hsl/lib`, and then defaults to
-`ma57`. Other locations can be given via the `BIOSYM_HSLLIB` environment
+`ma97`. Other locations can be given via the `BIOSYM_HSLLIB` environment
 variable or the `hsllib` solver setting. The solver itself is chosen with the
 `linear_solver` setting:
 
 ```yaml
 settings:
-  linear_solver: ma97   # default: ma57 if HSL is found, otherwise mumps
+  linear_solver: ma57   # default: ma97 if HSL is found, otherwise mumps
   hsllib: /custom/path/libhsl.dylib   # optional
 ```
 
@@ -128,7 +128,7 @@ If you use biosym in academic work, please cite it as software:
   title = {biosym: A Python toolbox for biomechanical movement simulation and optimal control},
   author = {Markus Gambietz and Theodoros Balougias and Asghar Mahmoudi and Yipeng Zhang and Anne D. Koelewijn},
   year = {2026},
-  version = {0.1.0},
+  version = {0.2.0},
   url = {https://github.com/biomac-group/biosym}
 }
 ```
