@@ -43,6 +43,8 @@ class Constraint(BaseConstraint):
         bodymass = model.variables[(model.variables['name'].str.startswith('m_')) & (model.variables['type'] == "constant")]['x0'].sum()
         # Normalizer for the (Newton-valued) dynamics residual must be a force, not a mass.
         g_mag = float(np.abs(model.default_constants.g).max())
+        if g_mag <= 0:      # zero gravity: the scale only normalises the residual, so use standard gravity
+            g_mag = 9.80665
         self.body_weight_n = bodymass * g_mag
 
     def _get_info(self):
