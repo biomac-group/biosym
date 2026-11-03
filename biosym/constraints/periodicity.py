@@ -276,6 +276,10 @@ def get_symmetry_signs(model, negate=None):
         stem = name.removeprefix("q_").removeprefix("qd_")
         if (name.startswith("q_") or name.startswith("qd_")) and stem in flip:
             sign[i] = -1.0
+        elif name.startswith("gc_") and name.endswith(("_Fz", "_Mx", "_My")):
+            # contact states of an implicit contact model: mirroring across the sagittal plane (z -> -z) flips the
+            # lateral force and the moment components in that plane
+            sign[i] = -1.0
     return sign
 
 
