@@ -1703,6 +1703,14 @@ class BiosymModel:
             except KeyError:
                 pass
             try:
+                data_file = cfg["model"]["additional_parameters"]["actuators"]["muscle_data"]
+                data_path = os.path.join(model_dir, data_file)
+                if data_file != "auto" and os.path.exists(data_path):
+                    with open(data_path, "rb") as f:
+                        hasher.update(f.read())
+            except KeyError:
+                pass
+            try:
                 act_file = cfg["model"]["additional_parameters"]["actuators"]["file"]
                 act_path = os.path.join(model_dir, act_file)
                 if os.path.exists(act_path):

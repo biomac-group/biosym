@@ -19,6 +19,7 @@ import jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
 
 from biosym.model.actuators.actuator_models.millard2012 import Millard2012
+from biosym.model.actuators.actuator_models.degroote2016 import DeGroote2016
 from biosym.model.actuators.actuator_models.thelen2003 import Thelen2003
 
 JOINTS = [f"j{i}" for i in range(6)]
@@ -72,7 +73,7 @@ def _torque_and_jacobian(act, states, states_prev, h):
     return f(*args), jax.jacobian(f, argnums=(0, 1))(*args)
 
 
-@pytest.mark.parametrize("cls", [Thelen2003])   # Millard2012 needs OpenSim-sampled curves
+@pytest.mark.parametrize("cls", [Thelen2003, DeGroote2016])   # Millard2012 needs OpenSim-sampled curves
 @pytest.mark.parametrize("n_samples", [0, 3])          # single node, batched nodes
 @pytest.mark.parametrize("with_prev", [False, True])   # no predecessor, periodic wrap
 def test_fast_jacobian_matches_autodiff(monkeypatch, cls, n_samples, with_prev):

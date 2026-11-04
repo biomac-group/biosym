@@ -1,4 +1,6 @@
 
+import warnings
+
 import jax.numpy as jnp
 
 from .millard2012 import Millard2012
@@ -134,6 +136,14 @@ class Thelen2003(Millard2012):
     """
 
     def __init__(self, muscle_dicts, joint_names) -> None:
+        warnings.warn(
+            f"{len(muscle_dicts)} Thelen2003 muscle(s) are not suited for simulation: the force-velocity curve has a 2:1 "
+            "slope jump at zero velocity and the passive and tendon curves are zero-clamped, which slows gradient-based "
+            "solvers down. Override the muscle model in the model yaml with "
+            "`additional_parameters: {actuators: {muscle_model: gait3d}}` (the muscle of the BioMAC-Sim-Toolbox) or "
+            "`{muscle_model: degroote2016}` (smooth curves).",
+            stacklevel=2,
+        )
         super().__init__(muscle_dicts, joint_names)
 
         def _p(m, key, default):

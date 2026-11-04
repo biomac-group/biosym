@@ -26,6 +26,7 @@ joints, and constructed directly in model.py as PassiveTorques(joints).
 """
 
 import math
+import os
 import xml.etree.ElementTree as ET
 
 from biosym.model.actuators.actuator_models import *
@@ -107,11 +108,89 @@ def _read_osim_muscle(force):
     # run -- same graceful-skip behavior as an unregistered/unbuildable type,
     # so loading a model without `fit_muscle_paths=True` still works (just
     # without muscle actuation), matching prior behavior for these forces.
-    if "_fitted_path" not in force.get("parameters", {}):
+    # a `muscle_model: gait3d` override takes the paths from its own data, so it needs no fit, but only for the Thelen
+    # entries it overrides: Millard muscles still need the fitted path
+    own_paths = _MUSCLE_MODEL["name"] == "gait3d" and _canonical(force.get("type")) == "Thelen2003Muscle"
+    if "_fitted_path" not in force.get("parameters", {}) and not own_paths:
         print(f"actuator_parser: skipping muscle '{force.get('name')}' -- no fitted "
               f"path data (build with BiosymModel(..., fit_muscle_paths=True) to include it).")
         return None
     return force
+
+# Which muscle model the OpenSim `Thelen2003Muscle`s of a model are built as. By default the muscle the OpenSim file gives
+# (`thelen2003.Thelen2003`, which warns that it is not suited for simulation). The model yaml overrides it with
+# `additional_parameters.actuators: {muscle_model: gait3d}` (the `Gait3dMuscle` of the BioMAC-Sim-Toolbox; its data is made
+# from the .osim and cached unless `muscle_data: file.npz` names a file, see `configure_from_cfg`, `gait3d_muscle_data`) or
+# `{muscle_model: degroote2016}` (the smooth De Groote et al. muscle). Set before the file is parsed.
+_MUSCLE_MODEL = {"name": None, "data": None}
+
+
+def set_muscle_model(name=None, data=None):
+    """Select the muscle model for OpenSim `Thelen2003Muscle`s: None (default: Thelen), "gait3d" (with its data file) or
+    "degroote2016"."""
+    if name not in (None, "gait3d", "degroote2016"):
+        raise ValueError(f"muscle_model must be 'gait3d', 'degroote2016' or absent, got {name!r}")
+    _MUSCLE_MODEL["name"], _MUSCLE_MODEL["data"] = name, data
+
+
+_STATE_BOUND_KEYS = ("lce_max", "activation_max", "excitation_max")
+
+
+def configure_from_cfg(cfg, definition_file_yaml=None):
+    """
+    Apply the `additional_parameters.actuators` block of a model yaml before anything is parsed.
+
+    Sets the muscle model (`muscle_model`, `muscle_data`; for `gait3d` the data is made when missing, see
+    `gait3d_muscle_data`, optionally with `max_contraction_velocity`) and the Millard2012 state bounds (`state_bounds`).
+    Both are class/module level, so an absent entry resets them to their defaults and nothing leaks between models.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        Parsed model yaml, or None for models without one.
+    definition_file_yaml : str or None
+        Path of the model yaml; `muscle_data` is resolved relative to its directory.
+    """
+    muscles_cfg = ((cfg or {}).get("model", {}).get("additional_parameters", {}) or {}).get("actuators", {}) or {}
+    bounds = {"lce_max": 1.8, "activation_max": 1.0, "excitation_max": 1.0}
+    bounds.update(muscles_cfg.get("state_bounds") or {})
+    unknown = set(bounds) - set(_STATE_BOUND_KEYS)
+    if unknown:
+        raise ValueError(f"additional_parameters.actuators.state_bounds: unknown keys {sorted(unknown)}")
+    millard2012.Millard2012.state_bounds = {k: float(v) for k, v in bounds.items()}
+    data = None
+    if muscles_cfg.get("muscle_model") == "gait3d":
+        data = _gait3d_muscle_data(cfg, muscles_cfg, definition_file_yaml)
+    elif "muscle_data" in muscles_cfg and definition_file_yaml:
+        data = os.path.join(os.path.dirname(definition_file_yaml), muscles_cfg["muscle_data"])
+    set_muscle_model(muscles_cfg.get("muscle_model"), data)
+
+
+def _gait3d_muscle_data(cfg, muscles_cfg, definition_file_yaml):
+    """
+    Muscle data file of a `muscle_model: gait3d` model, made when it does not exist.
+
+    ``muscle_data`` absent or ``auto``: the managed cache (`gait3d_muscle_data.ensure`), fitted from the model's ``.osim``
+    over the passive ranges of the yaml's joints and refitted when the model or the ranges change. ``muscle_data: file.npz``:
+    that file (relative to the yaml), used as it is when it exists and made there when it does not.
+    """
+    from biosym.model.actuators import gait3d_muscle_data
+
+    if not definition_file_yaml:
+        raise ValueError("muscle_model: gait3d needs a model yaml (it names the .osim and the fit ranges).")
+    yaml_dir = os.path.dirname(definition_file_yaml)
+    model_cfg = cfg["model"]
+    osim = os.path.join(yaml_dir, model_cfg["name"])
+    ranges = gait3d_muscle_data.fit_ranges(model_cfg.get("additional_parameters", {}).get("joints"))
+    vmax = float(muscles_cfg.get("max_contraction_velocity", gait3d_muscle_data.MAX_SHORTENING_VELOCITY))
+    explicit = muscles_cfg.get("muscle_data")
+    if explicit in (None, "auto"):
+        return str(gait3d_muscle_data.ensure(osim, None, ranges, vmax))
+    path = os.path.join(yaml_dir, explicit)
+    if not os.path.exists(path):
+        gait3d_muscle_data.ensure(osim, path, ranges, vmax)
+    return path
+
 
 _OSIM_READERS = {
     "CoordinateActuator":            _read_osim_coordinate,
@@ -120,6 +199,7 @@ _OSIM_READERS = {
     # the passthrough reader; only their constitutive curves differ.
     "Millard2012EquilibriumMuscle":  _read_osim_muscle,
     "Thelen2003Muscle":              _read_osim_muscle,
+    "DeGrooteFregly2016Muscle":      _read_osim_muscle,
 }
 
 
@@ -158,8 +238,20 @@ _ACTUATOR_BUILDERS = {
     "TorqueActuator":                lambda items, joints, jn, defaults: torque_actuator.TorqueActuator(items, joints),
     "hill_2d":                       lambda items, joints, jn, defaults: hill2d.Hill2d(jn, items, defaults),
     "Millard2012EquilibriumMuscle":  lambda items, joints, jn, defaults: millard2012.Millard2012(items, jn),
-    "Thelen2003Muscle":              lambda items, joints, jn, defaults: thelen2003.Thelen2003(items, jn),
+    "Thelen2003Muscle":              lambda items, joints, jn, defaults: _build_osim_thelen(items, jn),
+    "DeGrooteFregly2016Muscle":      lambda items, joints, jn, defaults: degroote2016.DeGroote2016(items, jn),
 }
+
+
+def _build_osim_thelen(items, joint_names):
+    """Build the muscle for OpenSim `Thelen2003Muscle`s: as the file gives it (`Thelen2003`, which warns that it is not
+    suited for simulation and names the override), or as the model yaml overrides it (`muscle_model`, see
+    `set_muscle_model`)."""
+    if _MUSCLE_MODEL["name"] == "gait3d":
+        return gait3d_muscle.Gait3dMuscle(items, joint_names, _MUSCLE_MODEL["data"])
+    if _MUSCLE_MODEL["name"] == "degroote2016":
+        return degroote2016.DeGroote2016(items, joint_names)
+    return thelen2003.Thelen2003(items, joint_names)
 
 
 # ----------------------------------------------------------------------

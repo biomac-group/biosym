@@ -538,6 +538,18 @@ class Hill2d(BaseActuator):
                 return jnp.arange(n_states)
         return None
 
+    def _activation_residual(self, a_curr, e_curr, a_prev, e_prev, h):
+        """Residual of the activation dynamics over one step, ``a[t+1]`` against its prediction.
+
+        The default is the exact exponential step from the previous node (``_activation_pred``; ``e_curr`` is not used).
+        A subclass with another discretisation overrides this; its constraint Jacobian is then built by autodiff, since the
+        structured blocks assume the default form.
+        """
+        return a_curr - self._activation_pred(a_prev, e_prev, h)
+
+    def _uses_default_activation_step(self):
+        return type(self)._activation_residual is Hill2d._activation_residual
+
     def _activation_pred(self, a_prev, e_prev, h):
         """
         Predict a[t+1] from the previous node's activation and excitation via
@@ -617,6 +629,8 @@ class Hill2d(BaseActuator):
         blocks are returned in the same dense-per-node shape the autodiff path
         produced, so (rows, cols) and `get_nnz` are unchanged.
         """
+        if not self._uses_default_activation_step():
+            return None
         n_m = self.n_actuators
         n_nodes = nnodes - 1
         prev = states_dict[0 : nnodes - 1]
@@ -649,6 +663,8 @@ class Hill2d(BaseActuator):
         partner's* column. The partials are still elementwise -- only where they
         land changes.
         """
+        if not self._uses_default_activation_step():
+            return None
         n_m = self.n_actuators
         mirror_a = mirror[self.idx["a"]]
         mirror_e = mirror[self.idx["e"]]
@@ -793,8 +809,8 @@ class Hill2d(BaseActuator):
             a_prev = inner_states.actuator_model[: nnodes - 1, self.idx["a"]]
             e_prev = inner_states.actuator_model[: nnodes - 1, self.idx["e"]]
             a_curr = inner_states.actuator_model[1:nnodes, self.idx["a"]]
-            a_pred = self._activation_pred(a_prev, e_prev, h[:, None])
-            c2 = (a_curr - a_pred).reshape(-1)  # shape (n_actuators * (nnodes - 1),)
+            e_curr = inner_states.actuator_model[1:nnodes, self.idx["e"]]
+            c2 = self._activation_residual(a_curr, e_curr, a_prev, e_prev, h[:, None]).reshape(-1)  # (n_actuators * (nnodes - 1),)
             c1 = jnp.concatenate([c1, c2], axis=0)
 
             mirror = self._periodic_actuator_mirror(model, settings)
@@ -804,8 +820,8 @@ class Hill2d(BaseActuator):
                 a_prev_wrap = last[mirror[self.idx["a"]]]
                 e_prev_wrap = last[mirror[self.idx["e"]]]
                 a_curr_wrap = inner_states.actuator_model[0, self.idx["a"]]
-                a_pred_wrap = self._activation_pred(a_prev_wrap, e_prev_wrap, h_wrap)
-                c3 = a_curr_wrap - a_pred_wrap  # shape (n_actuators,)
+                e_curr_wrap = inner_states.actuator_model[0, self.idx["e"]]
+                c3 = self._activation_residual(a_curr_wrap, e_curr_wrap, a_prev_wrap, e_prev_wrap, h_wrap)  # (n_actuators,)
                 c1 = jnp.concatenate([c1, c3], axis=0)
         else:
             # No time dimension for activation dynamics to act over: pin e to
@@ -963,8 +979,8 @@ class Hill2d(BaseActuator):
                 a_curr = s_curr.actuator_model[self.idx["a"]]
                 a_prev = s_prev.actuator_model[self.idx["a"]]
                 e_prev = s_prev.actuator_model[self.idx["e"]]
-                a_pred = self._activation_pred(a_prev, e_prev, h_i)
-                return a_curr - a_pred  # shape (n_actuators,)
+                e_curr = s_curr.actuator_model[self.idx["e"]]
+                return self._activation_residual(a_curr, e_curr, a_prev, e_prev, h_i)  # shape (n_actuators,)
 
             # Structured, for the same reason as the equilibrium block: `c2` is
             # elementwise in muscle index, so autodiff would spend one reverse
@@ -1019,8 +1035,8 @@ class Hill2d(BaseActuator):
                     a_curr = s_curr.actuator_model[self.idx["a"]]
                     a_prev = s_prev.actuator_model[mirror_a]
                     e_prev = s_prev.actuator_model[mirror_e]
-                    a_pred = self._activation_pred(a_prev, e_prev, h_i)
-                    return a_curr - a_pred  # shape (n_actuators,)
+                    e_curr = s_curr.actuator_model[self.idx["e"]]
+                    return self._activation_residual(a_curr, e_curr, a_prev, e_prev, h_i)  # shape (n_actuators,)
 
                 structured3 = self._structured_wrap_blocks(
                     states_dict, h_wrap, nnodes, nvpn, mirror)

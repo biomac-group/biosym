@@ -287,9 +287,9 @@ class Millard2012(Hill2d):
                     0 * jnp.ones(self.n_actuators),
                 )),
                 "max": jnp.concatenate((
-                    1.8 * jnp.ones(self.n_actuators),
-                    1 * jnp.ones(self.n_actuators),
-                    1 * jnp.ones(self.n_actuators),
+                    type(self).state_bounds["lce_max"] * jnp.ones(self.n_actuators),
+                    type(self).state_bounds["activation_max"] * jnp.ones(self.n_actuators),
+                    type(self).state_bounds["excitation_max"] * jnp.ones(self.n_actuators),
                 )),
             }
         }
@@ -418,6 +418,12 @@ class Millard2012(Hill2d):
                     -dLm_dq_j * grp["coord_active"][:, j, :], unique_indices=True)
 
         return self.L0 + Lm, moment_arm
+
+    # Upper bounds of the muscle states: normalised fibre length, activation and excitation. The physiological
+    # default is activation and excitation at most 1; the BioMAC-Sim-Toolbox allows 5 for both (and a contraction state
+    # up to 3), which lets a muscle exceed its maximum isometric force. Set from the model yaml with
+    # `additional_parameters.actuators.state_bounds: {lce_max, activation_max, excitation_max}`, before the model is built.
+    state_bounds = {"lce_max": 1.8, "activation_max": 1.0, "excitation_max": 1.0}
 
     # Analytic Jacobian of the joint torque (see forward), on by default. None: follow
     # the environment variable BIOSYM_FAST_MUSCLE_JACOBIAN ("0"/"false"/"no" turn it
