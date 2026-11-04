@@ -120,3 +120,55 @@ def bhargava_act_rate(F_ce, act, l_ce, v_ce, fmax, l_ceopt, FT, width, epsilon):
     w = 0.5 * (w_bar + jnp.sqrt(w_bar**2 + epsilon**2))
 
     return A + M + S + w
+
+
+def umberger_rate(F_ce, stim, act, l_ce, v_ce, fmax, l_ceopt, FT, width, v_max):
+    """
+    Energy rate of each muscle in W, the Umberger et al. (2010) model (no subtraction of negative work).
+
+    Line-by-line port of the BioMAC-Sim-Toolbox's ``getErate_Umberger`` (Koelewijn), the non-smooth version for post-
+    processing a solution; its max/min/step operators are not differentiated.
+
+    Parameters
+    ----------
+    F_ce : jax.Array
+        Contractile-element force, N.
+    stim, act : jax.Array
+        Neural excitation and activation.
+    l_ce, v_ce : jax.Array
+        Fibre length (optimal lengths) and its rate (optimal lengths / s).
+    fmax, l_ceopt, FT, width, v_max : jax.Array
+        Peak isometric force (N), optimal fibre length (m), fast-twitch fraction, force-length width and maximum
+        shortening velocity (optimal lengths / s), per muscle.
+
+    Returns
+    -------
+    jax.Array
+        ``(h_am + h_sl + w_ce) * muscle mass`` per muscle, W.
+    """
+    S = 1.5                                               # aerobic
+    mus_mass = fmax / SIGMA * RHO * l_ceopt
+    A = jnp.where(stim > act, stim, 0.5 * (stim + act))
+    F_iso = jnp.exp(-((l_ce - 1.0) ** 2) / width ** 2)
+
+    v_cemax_ft = v_max
+    v_cemax_st = v_max / 2.5
+    # activation and maintenance heat
+    Nh_am = jnp.where(act <= 1.0 - FT, 25.0, 128.0 * FT + 25.0)
+    A_am = jnp.maximum(A, 0.0) ** 0.6
+    h_am = jnp.where(l_ce <= 1.0, Nh_am * A_am * S, (0.4 * Nh_am + 0.6 * Nh_am * F_iso) * A_am * S)
+
+    # shortening and lengthening heat
+    alpha_st = 100.0 / v_cemax_st
+    alpha_ft = jnp.where(act > 1.0 - FT, 153.0 / v_cemax_ft, 0.0)
+    alpha_l = 0.3 * alpha_st
+    smaller = alpha_st * v_cemax_st < -alpha_st * v_ce * (1.0 - FT)
+    greater = alpha_st * v_cemax_st > -alpha_st * v_ce * (1.0 - FT)
+    shorten = 100.0 * smaller - alpha_st * v_ce * (1.0 - FT) * greater - alpha_ft * v_ce * FT
+    Nh_sl = jnp.where(v_ce > 0, alpha_l * v_ce, shorten)
+    A_sl = jnp.where(v_ce > 0, A, A ** 2)
+    h_sl = Nh_sl * A_sl * S
+    h_sl = jnp.where(l_ce > 1.0, h_sl * F_iso, h_sl)
+
+    w_ce = jnp.maximum(0.0, -F_ce * v_ce * l_ceopt / mus_mass)
+    return (h_am + h_sl + w_ce) * mus_mass
