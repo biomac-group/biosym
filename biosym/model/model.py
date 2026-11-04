@@ -102,6 +102,43 @@ def is_dof_joint(joint) -> bool:
     return joint.get("type") != "weld" and not joint.get("driven_by")
 
 
+# Entries of `BiosymModel.run` that come from the symbolic forward kinematics.
+_FK_RUN_KEYS = frozenset({
+    "FK", "FK_vis", "FK_marker", "FK_dot", "FK_ddot",
+    "FK_uncompiled", "FK_vis_uncompiled", "FK_marker_uncompiled", "FK_dot_uncompiled", "FK_ddot_uncompiled",
+})
+
+
+class _LazyRun(dict):
+    """
+    ``BiosymModel.run`` that builds the symbolic forward kinematics on the first read of one of its entries.
+
+    The symbolic FK is about 95 % of the model build time (about 100 s for the SIPP model) and only
+    the constraints and objectives on body positions, the marker tracking and the result plots read it.
+    Reading means ``run[key]``, ``key in run`` and ``run.get(key)``; writing never triggers the build.
+    """
+
+    def __init__(self, model, *args):
+        super().__init__(*args)
+        self._model = model
+
+    def _build(self, key):
+        if key in _FK_RUN_KEYS and not self._model._fk_built:
+            self._model._build_fk()
+
+    def __getitem__(self, key):
+        self._build(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        self._build(key)
+        return super().__contains__(key)
+
+    def get(self, key, default=None):
+        self._build(key)
+        return super().get(key, default)
+
+
 class BiosymModel:
     """Biomechanical model class for biosym.
 
@@ -109,6 +146,8 @@ class BiosymModel:
     models from various formats. It handles symbolic mechanics, JAX compilation,
     and provides interfaces for optimization and simulation.
     """
+
+    _fk_built = True        # False on a model whose symbolic forward kinematics is still to be built (see _LazyRun)
 
     # Extra slack added outside each coordinate's anatomical range, in degrees.
     # 0 for prediction problems, where the .osim range is the real limit. Raise
@@ -120,7 +159,7 @@ class BiosymModel:
         self,
         definition_file: str,
         get_hash: bool = False,
-        compile_eom: bool = True,
+        compile_eom: bool = False,
         fit_muscle_paths: bool = False,
     ) -> None:
         """Initialize a BiosymModel from a definition file.
@@ -163,6 +202,9 @@ class BiosymModel:
             # Replace the definition file with the model name
             definition_file = os.path.join(os.path.dirname(definition_file), cfg["model"]["name"])
         self.definition_file = definition_file
+        # parser-level settings of the model yaml (set before anything is parsed)
+        actuator_parser.configure_from_cfg(cfg, self.definition_file_yaml)
+        osim_parser.OsimParser.configure_from_cfg(cfg)
         # Set whenever the model is ultimately backed by an OpenSim file --
         # directly (.osim) or via a .yaml wrapper whose "model.name" points at
         # one (definition_file is resolved to that base file above). None for
@@ -253,14 +295,14 @@ class BiosymModel:
             return
         self._create_sympy_model()
         self._set_default_values()
-        self._create_fk(True)
+        self.positions = list(self.body_origins.keys())
+        self._fk_built = False
+        self.run = _LazyRun(self, self.run)
 
         # Future work, tbd: (These should be disabled or enabled by a flag in the config file); so that we don't need to compile everything every time
         if hasattr(self, "gc_model"):
             g_mag = float(np.abs(self.default_constants.g).max())
-            self.gc_model.process_eom(
-                self, body_weight=sum(self.default_constants.mass) * g_mag
-            )  # If the GC model needs to add extra equations of motion, it will do so here (body_weight is in Newtons, i.e. mass * g)
+            self.gc_model.process_eom(self, body_weight=self.reference_body_weight())  # If the GC model needs to add extra equations of motion, it will do so here (body_weight is in Newtons, i.e. mass * g)
             self._register_contact_model(self.gc_model)
         if hasattr(self, "actuators"):
             self.actuators.process_eom(self)
@@ -375,7 +417,8 @@ class BiosymModel:
                             "exp_moment", "exp_width",
                             "exp_moment_lower", "exp_moment_upper",
                             "exp_width_lower", "exp_width_upper",
-                            "exp_angle_lower", "exp_angle_upper",)
+                            "exp_angle_lower", "exp_angle_upper",
+                            "limit_quadratic", "passive_lower", "passive_upper",)
 
     def _apply_joint_overrides(self, parser, joints_cfg):
         """Write per-joint passive parameters from a yaml wrapper into the joints.
@@ -519,8 +562,11 @@ class BiosymModel:
         else:
             active_actuated_joints = []
         
-        actuated_joints = list(dict.fromkeys(active_actuated_joints + passive_actuated_joints))
-        all_joints = [joint["name"] for joint in self.dicts["joints"]]
+        # Indices into tau are positions in the vector of degrees of freedom, so count over the
+        # DOF joints only: self.dicts["joints"] also holds the driven and locked joints (the
+        # coupled knee axes, the wrists), which would shift every index behind them.
+        all_joints = [joint["name"] for joint in dof_joints]
+        actuated_joints = [j for j in dict.fromkeys(active_actuated_joints + passive_actuated_joints) if j in all_joints]
         self.tau = _ForceProperties(
             names=[f"t_{joint}" for joint in all_joints if joint in actuated_joints],
             n=len(actuated_joints),
@@ -1041,6 +1087,11 @@ class BiosymModel:
         self._precompile_fn(self.forcing, (self.default_states, self.default_constants), "forcing_jacobian", jacobian=True)
 
 
+    def _build_fk(self) -> None:
+        """Build the symbolic forward kinematics now (called by `_LazyRun` on the first read of an FK entry)."""
+        self._fk_built = True        # first: _create_fk writes into run, and a read of run must not recurse
+        self._create_fk(True)
+
     def _create_fk(self, get_fk_dot: bool = True) -> None:
         """Create forward kinematics (FK) functions for the model.
 
@@ -1369,6 +1420,13 @@ class BiosymModel:
             actuator.bounds["states"]["min"] = jnp.array(new_min)
             actuator.bounds["states"]["max"] = jnp.array(new_max)
 
+    def reference_body_weight(self) -> float:
+        """Body weight [N] that normalises contact forces: the mass of all bodies times g."""
+        g_mag = float(np.abs(self.default_constants.g).max())
+        if g_mag <= 0:      # zero gravity: a reference scale is still needed, use standard gravity
+            g_mag = 9.80665
+        return float(sum(self.default_constants.mass)) * g_mag
+
     def _register_actuator_model(self, actuator_model: Any) -> None:
         n_states = actuator_model.get_n_states() if actuator_model is not None else 0
         n_consts = actuator_model.get_n_constants() if actuator_model is not None else 0
@@ -1403,7 +1461,8 @@ class BiosymModel:
         # rather than replacing it: run["rnea"] keeps taking external forces as
         # an input, which is what the OpenSim inverse-dynamics comparisons and
         # any caller supplying prescribed loads rely on.
-        if getattr(self, "gc_model", None) is not None:
+        # (An implicit contact model carries its forces as states, so there is nothing to fuse.)
+        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False):
             rnea_contact_fun = rnea.get_rnea_biosym(self, fuse_contact=True)
             self._precompile_fn(
                 rnea_contact_fun, (self.default_states, self.default_constants),
@@ -1426,7 +1485,7 @@ class BiosymModel:
 
         # Contact-fused ABA, for forward simulation that would otherwise have to
         # evaluate the contact model separately and feed the forces back in.
-        if getattr(self, "gc_model", None) is not None:
+        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False):
             aba_contact_fun = aba.get_aba_biosym(self, fuse_contact=True)
             self._precompile_fn(
                 aba_contact_fun, (self.default_states, self.default_constants),
@@ -1713,6 +1772,8 @@ class BiosymModel:
             self._precompile_fn(self.run["FK_dot_uncompiled"], (self.default_states, self.default_constants), "FK_dot")
         if "FK_ddot_uncompiled" in self.run:
             self._precompile_fn(self.run["FK_ddot_uncompiled"], (self.default_states, self.default_constants), "FK_ddot")
+        if not self._fk_built:
+            self.run = _LazyRun(self, self.run)      # after the lines above: their reads of `run` must not build the FK
 
         # 2. Dynamics JAX functions
         if hasattr(self, "confun"):
@@ -1780,6 +1841,10 @@ def _to_sympy_vector(values: list[Any], reference_frame: ReferenceFrame) -> Any:
     return values[0] * reference_frame.x + values[1] * reference_frame.y + values[2] * reference_frame.z
 
 
+# Bumped whenever a change to model construction makes older cached models wrong (v2: tau indices in DOF space).
+_MODEL_CACHE_VERSION = 3
+
+
 def load_model(
     model_file: str,
     force_rebuild: bool = False,
@@ -1836,7 +1901,7 @@ def load_model(
     precision_tag = "x64" if bool(jax.config.read("jax_enable_x64")) else "x32"
     eom_tag = "eom" if compile_eom else "noeom"
     muscle_tag = "musclefit" if fit_muscle_paths else "nomusclefit"
-    cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}.cpkl")
+    cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}_v{_MODEL_CACHE_VERSION}.cpkl")
 
     if not force_rebuild and os.path.exists(cache_path):
         print(f"Loading model from cache: {os.path.basename(cache_path)}")
