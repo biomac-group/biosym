@@ -245,6 +245,7 @@ $RECYCLE.BIN/
 
 # debug folder
 plans
+scratch
 _debug
 notebooks/collocation_outputs.ipynb
 .github/copilot-instructions.md
