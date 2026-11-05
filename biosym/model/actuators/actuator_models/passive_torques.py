@@ -8,7 +8,7 @@ Every term is OPT-IN. A joint with no passive keys gets zero torque.
 Sign convention: a positive torque drives the coordinate q in its positive
 direction, the same convention as the joint's actuator.
 
-THE FOUR TERMS
+THE FIVE TERMS
 --------------
 All keys are per joint and optional (missing -> 0 / off). Angles in rad,
 torques in N.m.
@@ -76,6 +76,20 @@ torques in N.m.
    Biarticular coupling (e.g. knee angle changing the passive hip moment) is
    not represented.
 
+5. Quadratic range wall (BioMAC-Sim-Toolbox form)    keys: limit_quadratic [N.m/rad^2],
+                                                          passive_lower, passive_upper [rad]
+
+       tau_q = K2 * max(p_lo - q, 0)^2 - K2 * max(q - p_hi, 0)^2
+
+   Exactly zero inside [p_lo, p_hi] and quadratic beyond, as in the toolbox's
+   gait3d C code (stiffness_K2 = 5000 N.m/rad^2). The passive range defaults to
+   the joint's `range`, but the toolbox uses the narrower ranges its muscle paths
+   were fitted on (e.g. ankle +-38 deg against the .osim +-90 deg), so they can be
+   given separately. Unlike term 2 it has no tail inside the range and is much
+   softer just past the limit. Combine it with `spring_stiffness` / `spring_ref`
+   (the toolbox K1 term about its neutral angle) and `damping`; leave
+   `stiffness` unset on the joint or term 2 is added on top.
+
 Passive torque is not an actuator state, so effort terms never charge for it.
 Use `components()` to inspect each term separately.
 """
@@ -111,6 +125,7 @@ _PASSIVE_KEYS = (
     "exp_moment_lower", "exp_moment_upper",
     "exp_width_lower", "exp_width_upper",
     "exp_angle_lower", "exp_angle_upper",
+    "limit_quadratic", "passive_lower", "passive_upper",
 )
 
 
@@ -119,7 +134,7 @@ class PassiveTorques(BaseActuator):
     Passive joint torques, built from the joints list rather than parsed from a
     file. forward() returns a joint-sized torque array (one entry per DOF),
     zero wherever a joint has no passive parameters. model.py sums it with the
-    active actuators' arrays. See the module docstring for the four terms.
+    active actuators' arrays. See the module docstring for the terms.
     """
 
     def __init__(self, joints_dict) -> None:
@@ -142,6 +157,14 @@ class PassiveTorques(BaseActuator):
         # ---- term 1 and 2
         self.damping = arr("damping")
         self.stiffness = arr("stiffness")
+
+        # ---- term 5: quadratic wall (opt-in), on its own passive range
+        self.limit_quadratic = arr("limit_quadratic")
+        self.has_quadratic = bool(np.any(np.asarray(self.limit_quadratic) != 0))
+        self.passive_lower = jnp.array([float(ji.get("passive_lower", l)) for ji, l in
+                                        zip(joints_dict, np.asarray(self.lower_limits))])
+        self.passive_upper = jnp.array([float(ji.get("passive_upper", h)) for ji, h in
+                                        zip(joints_dict, np.asarray(self.upper_limits))])
 
         # ---- term 3: linear spring through the range (opt-in)
         self.spring_stiffness = arr("spring_stiffness")
@@ -211,6 +234,7 @@ class PassiveTorques(BaseActuator):
         return (ji.get("damping", 0.0) > 0.0
                 or ji.get("stiffness", 0.0) > 0.0
                 or ji.get("spring_stiffness", 0.0) != 0.0
+                or ji.get("limit_quadratic", 0.0) > 0.0
                 or any(ji.get(k, 0.0) > 0.0 for k in
                        ("exp_moment", "exp_moment_lower", "exp_moment_upper")))
 
@@ -228,6 +252,10 @@ class PassiveTorques(BaseActuator):
 
     def _spring_term(self, q):
         return -self.spring_stiffness * (q - self.spring_ref)
+
+    def _quadratic_term(self, q):
+        return self.limit_quadratic * (jnp.maximum(self.passive_lower - q, 0.0) ** 2
+                                       - jnp.maximum(q - self.passive_upper, 0.0) ** 2)
 
     def _exp_term(self, q):
         arg_lo = jnp.minimum((self.exp_angle_lower - q) / self.exp_width_lower,
@@ -270,12 +298,14 @@ class PassiveTorques(BaseActuator):
             tau = tau + self._spring_term(q)
         if self.has_exp:
             tau = tau + self._exp_term(q)
+        if self.has_quadratic:
+            tau = tau + self._quadratic_term(q)
         return tau
 
     def components(self, states, constants=None, model=None):
         """Each term separately, as joint-sized arrays keyed by name.
 
-        Always returns all four keys (zeros for terms not in use), so callers
+        Always returns all five keys (zeros for terms not in use), so callers
         can tabulate without checking which are active. Their sum equals
         forward(). Intended for reporting, not for use inside the dynamics.
         """
@@ -287,4 +317,5 @@ class PassiveTorques(BaseActuator):
             "limit": self._limit_term(q),
             "spring": self._spring_term(q) if self.has_spring else zeros,
             "exp": self._exp_term(q) if self.has_exp else zeros,
+            "quadratic": self._quadratic_term(q) if self.has_quadratic else zeros,
         }
