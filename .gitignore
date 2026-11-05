@@ -266,3 +266,6 @@ dorschky_demo/result/
 dorschky_demo/scratch/
 dorschky_demo/notebooks/testing.ipynb
 dorschky_demo/**/fontlist-*.json
+# local only
+benchmarks/
+skills/
