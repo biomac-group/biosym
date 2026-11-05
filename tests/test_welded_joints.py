@@ -291,3 +291,14 @@ def test_rnea_inverts_aba_with_a_weld(welded_model, seed):
     expected = np.zeros(model.accs.n)
     expected[np.asarray(model.tau.combined_idx)] = np.asarray(states.tau)
     np.testing.assert_allclose(tau_rnea, expected, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("fixture", ["coupled_model", "welded_model", "free_model"])
+def test_tau_indices_are_dof_positions(fixture, request):
+    """`tau.combined_idx` indexes the vector of degrees of freedom, so each torque must sit at the position of its own coordinate.
+    The flat joint list also holds driven and welded joints, which are not degrees of freedom and used to shift every index behind them."""
+    model = request.getfixturevalue(fixture)
+    coordinates = [name.removeprefix("q_") for name in model.coordinates.names]
+    assert len(model.tau.names) == len(model.tau.combined_idx)
+    for name, index in zip(model.tau.names, np.asarray(model.tau.combined_idx)):
+        assert coordinates[int(index)] == name.removeprefix("t_")

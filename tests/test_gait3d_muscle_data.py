@@ -71,3 +71,20 @@ def test_ensure_fits_once_and_again_only_when_the_inputs_change(tmp_path, monkey
     named.write_bytes(b"not an npz")                                                           # damaged: refitted
     gmd.ensure(osim, named, ranges, verbose=False)
     assert len(calls) == 4
+
+
+def test_stepwise_select_finds_the_few_terms_that_make_the_data_and_stops():
+    from biosym.model.parsers.osim_parser import _stepwise_select
+    rng = np.random.default_rng(0)
+    A = rng.normal(size=(200, 12))
+    b = 2.0 * A[:, 3] - 1.5 * A[:, 7] + 0.5 * A[:, 1]
+    chosen, coeffs = _stepwise_select(A, b)
+    assert sorted(chosen) == [1, 3, 7]                                  # relerror 5 % reached after the third term
+    assert np.allclose(coeffs[np.argsort(chosen)], [0.5, 2.0, -1.5])
+    assert len(_stepwise_select(A, b, max_terms=2)[0]) == 2             # the cap on the number of terms
+    assert len(_stepwise_select(A, A[:, 0] * 0 + 1.0, min_error_change=0.5)[0]) <= 2   # stops when a term gains too little
+
+
+def test_shifted_terms_drops_terms_that_cancel_exactly():
+    exponents, coeffs = gmd.shifted_terms([[2, 1]], [3.0], np.zeros(2), 1.0)
+    assert exponents.tolist() == [[0, 0], [2, 1]] and np.allclose(coeffs, [1.0, 3.0])

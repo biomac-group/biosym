@@ -112,6 +112,39 @@ def coordinate_list(joint) -> list:
 
     return []
 
+def toolbox_spline_polynomial(function, degree: int = 4):
+    """Polynomial of the BioMAC-Sim-Toolbox for an OpenSim spline, as ascending coefficients.
+
+    The toolbox (``Gait3d.osimfunction2coefs``) replaces a ``SimmSpline`` by ``polyfit(knots, scale * values, 4)``:
+    an unanchored least-squares fit through the knot points only. A ``MultiplierFunction`` supplies ``scale``.
+
+    Parameters
+    ----------
+    function : opensim.Function
+        The function of a ``TransformAxis``.
+    degree : int
+        Polynomial degree, 4 in the toolbox.
+
+    Returns
+    -------
+        Ascending coefficients, or ``None`` if ``function`` is not a (scaled) ``SimmSpline``.
+    """
+    import opensim as osim
+
+    scale = 1.0
+    multiplier = osim.MultiplierFunction.safeDownCast(function)
+    if multiplier is not None:
+        scale = float(multiplier.getScale())
+        function = multiplier.getFunction()
+    spline = osim.SimmSpline.safeDownCast(function)
+    if spline is None:
+        return None
+    n = spline.getSize()
+    x = np.array([spline.getX(i) for i in range(n)])
+    y = np.array([spline.getY(i) for i in range(n)])
+    return np.polyfit(x, scale * y, degree)[::-1]
+
+
 def fit_polynomial(evaluate, lo: float, hi: float, anchor: float = 0.0,
                    max_degree: int = 7, samples: int = 400, tol: float = 1e-9):
     """Polynomial for `evaluate` on [lo, hi], as ascending coefficients.

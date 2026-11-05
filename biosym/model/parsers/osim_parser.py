@@ -64,6 +64,53 @@ def _monomial_exponents(k: int, degree: int, cross_degree: int = None) -> np.nda
     return np.array(sorted(rows, key=lambda r: (sum(r), r)), dtype=int).reshape(-1, k)
 
 
+def _stepwise_select(A, b, max_terms=40, rel_error=0.05, min_error_change=0.01):
+    """
+    Forward stepwise regression as in the BioMAC-Sim-Toolbox (``Gait3d/computeMomentArms.m``).
+
+    Columns of ``A`` are added one at a time, each time the one that lowers the RMS residual of the least-squares fit
+    the most, until the RMS residual is at most ``rel_error`` of the largest ``|b|``, the last column improved the RMS
+    by less than the fraction ``min_error_change``, or ``max_terms`` columns have been selected.
+
+    Parameters
+    ----------
+    A : numpy.ndarray
+        Candidate columns, shape ``(n_rows, n_candidates)``.
+    b : numpy.ndarray
+        Observations, shape ``(n_rows,)``.
+    max_terms : int, optional
+        Maximum number of selected columns. Default 40.
+    rel_error : float, optional
+        Stop when the RMS residual is below this fraction of ``max(|b|)``. Default 0.05.
+    min_error_change : float, optional
+        Stop when a new column lowers the RMS residual by less than this fraction. Default 0.01.
+
+    Returns
+    -------
+    tuple
+        Selected column indices in the order they were added, and their least-squares coefficients.
+    """
+    A, b = np.asarray(A, dtype=float), np.asarray(b, dtype=float)
+    n_rows, n_cand = A.shape
+    max_obs = np.max(np.abs(b)) if b.size else 0.0
+    selected, rms, coeffs = [], None, np.zeros(0)
+    for i in range(1, n_cand + 1):
+        rest = [j for j in range(n_cand) if j not in selected]
+        trial = np.array([np.linalg.norm(A[:, selected + [j]] @ np.linalg.lstsq(A[:, selected + [j]], b, rcond=None)[0] - b)
+                          for j in rest]) / np.sqrt(n_rows)
+        best = int(np.argmin(trial))
+        if i > 1 and (rms - trial[best]) / rms < min_error_change:
+            break
+        if i > max_terms:
+            break
+        selected.append(rest[best])
+        coeffs = np.linalg.lstsq(A[:, selected], b, rcond=None)[0]
+        rms = np.sqrt(np.sum((A[:, selected] @ coeffs - b) ** 2) / n_rows)
+        if rms <= rel_error * max_obs:
+            break
+    return selected, coeffs
+
+
 def _strip_leading_junk(raw_bytes):
     """Strip any bytes preceding the XML declaration/root element.
 
@@ -84,6 +131,24 @@ class OsimParser(BaseParser):
     and the XML ElementTree for extracting Custom Forces and Contact Geometries.
     
     """
+
+    # How a SimmSpline TransformAxis becomes a polynomial: "toolbox" (default; BioMAC-Sim-Toolbox: degree-4 least-squares
+    # polyfit through the knots) or "anchored" (opensim_utils.fit_polynomial, up to degree 7 over the driver's range).
+    # Class-level so that BiosymModel can set it from the model yaml before parsing.
+    transform_fit = "toolbox"
+
+    @classmethod
+    def configure_from_cfg(cls, cfg):
+        """
+        Apply `additional_parameters.transform_fit` of a model yaml before the file is parsed.
+
+        Parameters
+        ----------
+        cfg : dict or None
+            Parsed model yaml, or None for models without one. An absent entry resets to "toolbox".
+        """
+        params = ((cfg or {}).get("model", {}).get("additional_parameters", {}) or {})
+        cls.transform_fit = params.get("transform_fit") or "toolbox"
 
     def __init__(self, model_file, verbose=False, fit_muscle_paths=False):
         super().__init__(model_file)
@@ -609,7 +674,16 @@ class OsimParser(BaseParser):
                 # reference pose stays exact -- see osu.fit_polynomial.
                 anchor = float(defaults.get(driver, 0.0))
                 anchor = min(max(anchor, lo), hi)
-                coefficients, error = osu.fit_polynomial(sample, lo, hi, anchor)
+                toolbox = None
+                if self.transform_fit == "toolbox" and transform is not None and not driven:
+                    toolbox = osu.toolbox_spline_polynomial(function)
+                if toolbox is not None:
+                    coefficients = toolbox
+                    error = float(np.max(np.abs(
+                        np.polynomial.polynomial.polyval(np.linspace(lo, hi, 200), coefficients)
+                        - np.array([sample(float(v)) for v in np.linspace(lo, hi, 200)]))))
+                else:
+                    coefficients, error = osu.fit_polynomial(sample, lo, hi, anchor)
                 axis_entry["driver"] = driver
                 axis_entry["poly"] = [float(c) for c in coefficients]
                 if error > worst[1]:
@@ -808,6 +882,10 @@ class OsimParser(BaseParser):
     _FIT_GRID_BY_NCROSS = {1: 15, 2: 13, 3: 11, 4: 11}
     _FIT_GRID_FALLBACK = 7
 
+    # The path fit of the BioMAC-Sim-Toolbox (`path_fit="toolbox"`): stepwise regression of a polynomial of the
+    # coordinates themselves on the OpenSim moment arms, sampled on a uniform grid. Values of Gait3d/computeMomentArms.m.
+    _TOOLBOX_FIT = {"steps": 6, "order": 4, "relerror": 0.05, "maxterms": 40, "minerrorchange": 0.01}
+
     # The four curves of a Millard2012EquilibriumMuscle, as (accessor, argument
     # meaning). The argument differs per curve and is *not* interchangeable:
     # normalized fibre length, normalized fibre velocity, normalized tendon
@@ -930,7 +1008,7 @@ class OsimParser(BaseParser):
         }
 
     def _fit_muscle_paths(self, range_fraction: float = 1.0,
-                          moment_arm_weight: float = 0.0) -> dict:
+                          moment_arm_weight: float = 0.0, path_fit: str = "full") -> dict:
         """Fit muscle-tendon length vs. joint angle polynomials for every OpenSim muscle.
 
         For each muscle, `computeMomentArm` at the model's default pose says which
@@ -992,6 +1070,11 @@ class OsimParser(BaseParser):
             pose and roughly twice as fast to sample; see above. Both residuals
             are in metres and of comparable magnitude, so 1.0 would weight them
             equally.
+        path_fit : {"full", "toolbox"}
+            ``"full"`` (default) is the multivariate fit described above. ``"toolbox"`` copies the
+            BioMAC-Sim-Toolbox: stepwise regression on the moment arms with at most `_TOOLBOX_FIT` terms of total
+            degree 4, written in the coordinates themselves (``q0`` zero, ``L0`` the length with the crossed
+            coordinates at zero). It needs far fewer terms; ``range_fraction`` and ``moment_arm_weight`` do not apply.
 
         Returns
         -------
@@ -1054,9 +1137,13 @@ class OsimParser(BaseParser):
                     and coord_set.get(ci).getRangeMax() > coord_set.get(ci).getRangeMin()
                 ]
 
-                fitted[name] = self._fit_one_muscle_path(
-                    muscle, state, crossed, coord_set, default_values, coupled,
-                    _reset_to_default, L_default, range_fraction, moment_arm_weight)
+                if path_fit == "toolbox":
+                    fitted[name] = self._fit_one_muscle_path_toolbox(
+                        muscle, state, crossed, coord_set, coupled, _reset_to_default, L_default)
+                else:
+                    fitted[name] = self._fit_one_muscle_path(
+                        muscle, state, crossed, coord_set, default_values, coupled,
+                        _reset_to_default, L_default, range_fraction, moment_arm_weight)
 
             _reset_to_default()
 
@@ -1189,6 +1276,56 @@ class OsimParser(BaseParser):
             "coeffs": coeffs.tolist(),
             "ranges": ranges,
         }
+
+    def _fit_one_muscle_path_toolbox(self, muscle, state, crossed, coord_set, coupled, reset_to_default, L_default):
+        """
+        One muscle's path as the BioMAC-Sim-Toolbox fits it (``Gait3d/computeMomentArms.m``).
+
+        The moment arms of the crossed coordinates are sampled on a uniform grid of ``steps`` values per coordinate
+        over its range, and ``-moment_arm = dL/dq`` is regressed on the derivatives of all monomials of total degree
+        1..``order`` by `_stepwise_select`. The polynomial is in the coordinates themselves, so ``q0`` is zero and
+        ``L0`` the length with the crossed coordinates at zero.
+        """
+        k = len(crossed)
+        coords = [coord_set.get(ci) for ci in crossed]
+        names = [c.getName() for c in coords]
+        if k == 0:
+            return {"L0": L_default, "coords": [], "q0": [], "exponents": [], "coeffs": [], "ranges": {}}
+        cfg = self._TOOLBOX_FIT
+        enforce = any(n in coupled for n in names)
+        axes = [np.linspace(c.getRangeMin(), c.getRangeMax(), cfg["steps"]) for c in coords]
+        ranges = {n: [float(a[0]), float(a[-1])] for n, a in zip(names, axes)}
+        grid = np.stack([g.reshape(-1) for g in np.meshgrid(*axes, indexing="ij")], axis=1)
+        n_pts = grid.shape[0]
+
+        def pose(values):
+            reset_to_default()
+            for coord, v in zip(coords, values):
+                coord.setValue(state, float(v), False)
+            if enforce:
+                self.model.assemble(state)
+            self.model.realizePosition(state)
+
+        moment_arms = np.empty((n_pts, k))
+        for s in range(n_pts):
+            pose(grid[s])
+            for j, coord in enumerate(coords):
+                moment_arms[s, j] = muscle.computeMomentArm(state, coord)
+        pose(np.zeros(k))
+        length_at_zero = float(muscle.getLength(state))
+        reset_to_default()
+
+        exponents = _monomial_exponents(k, cfg["order"])
+        exponents = exponents[exponents.sum(axis=1) > 0]
+        blocks = []
+        for j in range(k):
+            shifted = exponents.copy()
+            shifted[:, j] = np.maximum(shifted[:, j] - 1, 0)
+            blocks.append(exponents[None, :, j] * np.prod(grid[:, None, :] ** shifted[None, :, :], axis=2))
+        A, b = np.concatenate(blocks), -moment_arms.T.reshape(-1)
+        chosen, coeffs = _stepwise_select(A, b, cfg["maxterms"], cfg["relerror"], cfg["minerrorchange"])
+        return {"L0": length_at_zero, "coords": names, "q0": [0.0] * k, "exponents": exponents[chosen].tolist(),
+                "coeffs": coeffs.tolist(), "ranges": ranges}
 
     # Utility function for converting parsed Bodies
     def convert_body_frame(self, body):
