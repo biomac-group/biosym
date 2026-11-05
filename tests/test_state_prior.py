@@ -101,3 +101,29 @@ def test_objective_requires_prior_coordinates():
 
     with pytest.raises(ValueError, match="lacks prior coordinates"):
         state_prior_term.Objective(_M(), {"nnodes": 2})
+
+
+def test_real_gait_iterate_matches_original_wrapper():
+    """Value and gradient on a real gait iterate, against the original ``vaemodel.reconstruct`` (PyTorch).
+
+    The input is the final iterate of a BioMAC-Sim-Toolbox half-cycle walking solve (SIPP model, 12 contact points) in
+    the raw layout of ``vaeReconstructionTerm.m``: 27 + 27 non-pelvis coordinates and velocities, then Fx/Fy/Fz of
+    the 6 contact points of the right and of the left foot, then 33 joint-moment columns the 50-feature prior ignores.
+    The reference value and gradient were computed on the workstation with the original wrapper.
+    """
+    data = np.load(Path(__file__).parent / "data" / "state_prior_gait_reference.npz")
+    prior = sp.load_state_prior()
+    keep = KEEP27
+    knee = [prior["coord_names"].index(n) for n in prior["knee_names"]]
+
+    def objective(raw):
+        f = raw[:, 54:90]
+        right = jnp.stack([f[:, 0:6].sum(1), f[:, 6:12].sum(1), f[:, 12:18].sum(1)], axis=1)
+        left = jnp.stack([f[:, 18:24].sum(1), f[:, 24:30].sum(1), f[:, 30:36].sum(1)], axis=1)
+        feats = sp.features_from_state(raw[:, :27][:, keep], raw[:, 27:54][:, keep], right, left, knee)
+        return jnp.mean(sp.nll_per_node(feats, prior["params"], prior["meta"]))
+
+    value, grad = jax.value_and_grad(objective)(jnp.asarray(data["raw123"]))
+    np.testing.assert_allclose(float(value), float(data["nll_torch"]), rtol=1e-5)
+    scale = np.abs(data["grad_torch"]).max()
+    np.testing.assert_allclose(np.asarray(grad), data["grad_torch"], atol=1e-4 * scale)

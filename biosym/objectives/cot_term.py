@@ -24,7 +24,9 @@ def _find_muscle_member(model):
 
 class Objective(BaseObjective):
     """
-    Cost of transport from the smooth Bhargava model (``bhargavaact``).
+    Cost of transport from the smooth Bhargava model (``bhargavaact``; the module docstring of
+    `biosym.model.actuators.metabolics` lists how it differs from the nominal model), or the Umberger et al. (2010) model
+    (``metabolic_model: umberger``, not smooth: for evaluating a solution, not for optimising).
 
     ``CoT = ((mean_t sum_m Edot_m) / m + 1 W/kg) / (speed * g)``, the objective
     being ``log(CoT)`` (``exponent: log``) or ``CoT ** exponent``. The +1 W/kg is
@@ -46,8 +48,15 @@ class Objective(BaseObjective):
     ----------
     epsilon : float, optional
         Smoothing of the max/min operators in the model. Default 1e-3.
+    metabolic_model : {"bhargavaact", "umberger"}, optional
+        Energy model. ``"umberger"`` is the non-smooth post-processing model of the toolbox. Default ``"bhargavaact"``.
     exponent : float or "log", optional
         Default "log".
+    lengthening_heat : bool, optional
+        ``False`` drops the lengthening term of the Bhargava shortening-lengthening heat, so lengthening is free and earns
+        no heat (see `metabolics.bhargava_act_rate`, whose heat is corrected against the toolbox's). Default True.
+    fast_twitch : float, optional
+        Fast-twitch fibre fraction of every muscle, replacing the toolbox's per-muscle table. Default: the table.
     """
 
     def __init__(self, model, settings, **kwargs):
@@ -56,12 +65,15 @@ class Objective(BaseObjective):
         # All node blocks of the problem; one more than nnodes when periodic (the wrap node).
         self.n_nodes = int(settings.get("nnodes_dur", settings["nnodes"]))
         self.epsilon = float(kwargs.get("epsilon", 1e-3))
+        self.metabolic_model = kwargs.get("metabolic_model", "bhargavaact")
+        if self.metabolic_model not in ("bhargavaact", "umberger"):
+            raise ValueError("cot_term: metabolic_model must be 'bhargavaact' or 'umberger'.")
         exponent = kwargs.get("exponent", "log")
         self.exponent = exponent if exponent == "log" else float(exponent)
 
         member, s0, c0 = _find_muscle_member(model)
         if "gamma" not in member.muscle_constants:
-            raise ValueError("cot_term supports the Thelen2003 muscle model only.")
+            raise ValueError("cot_term needs a Hill-type muscle with a force-length width (gamma), as in Thelen2003 or Gait3dMuscle.")
         self.member = member
         self.s_slice = (s0, s0 + member.get_n_states())
         self.c_slice = (c0, c0 + member.get_n_constants())
@@ -70,11 +82,16 @@ class Objective(BaseObjective):
         self.lceopt = jnp.asarray(mc["lceopt"]).reshape(-1)
         self.width = jnp.sqrt(jnp.asarray(mc["gamma"]).reshape(-1))
         self.FT = jnp.asarray(metabolics.fast_twitch_fractions(member.names), dtype=float)
+        if kwargs.get("fast_twitch") is not None:
+            self.FT = jnp.full_like(self.FT, float(kwargs["fast_twitch"]))
+        self.lengthening_heat = bool(kwargs.get("lengthening_heat", True))
         alpha0 = jnp.asarray(mc["alpha0"]).reshape(-1)
         self.sin_a0 = jnp.sin(alpha0)
         self.penn = alpha0 >= 0.01          # the toolbox treats smaller angles as unpennated
         self.lce_idx = np.asarray(member.idx["Lce"])
         self.a_idx = np.asarray(member.idx["a"])
+        self.e_idx = np.asarray(member.idx["e"]) if "e" in member.idx else None
+        self.vmax = jnp.asarray(mc["vmax"]).reshape(-1) if "vmax" in mc else None
         consts = model.default_constants
         self.mass = float(np.sum(np.asarray(consts.mass)))
         self.gravity = float(np.linalg.norm(np.asarray(consts.g)))
@@ -91,13 +108,15 @@ class Objective(BaseObjective):
             "mass": self.mass,
             "gravity": self.gravity,
             "epsilon": self.epsilon,
+            "metabolic_model": self.metabolic_model,
+            "lengthening_heat": self.lengthening_heat,
             "exponent": self.exponent,
         }
 
     def _bound(self):
         return partial(objfun, model=self.model, settings=self.obj_settings, info=self._get_info(),
-                       member=self.member, mc=(self.fmax, self.lceopt, self.width, self.FT, self.sin_a0, self.penn),
-                       idx=(self.lce_idx, self.a_idx))
+                       member=self.member, mc=(self.fmax, self.lceopt, self.width, self.FT, self.sin_a0, self.penn, self.vmax),
+                       idx=(self.lce_idx, self.a_idx, self.e_idx))
 
     def get_objfun(self):
         return jax.jit(self._bound())
@@ -125,8 +144,8 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     jax.Array
         Scalar ``log(CoT)`` or ``CoT ** exponent``.
     """
-    fmax, lceopt, width, FT, sin_a0, penn = mc
-    lce_idx, a_idx = idx
+    fmax, lceopt, width, FT, sin_a0, penn, vmax = mc
+    lce_idx, a_idx, e_idx = idx
     n = info["n_nodes"]
     s0, s1 = info["s_slice"]
     c0, c1 = info["c_slice"]
@@ -151,9 +170,15 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     # biosym: Fmax (a F1 F2 + 0.001 Lcedot) cos(alpha); the toolbox's forceCE: Fmax (a F1 F2 cos(alpha) + 0.001 sdot)
     F_ce = F_bio + fmax * 1e-3 * (s_dot - lce_dot * cos_p)
 
-    edot = metabolics.bhargava_act_rate(
-        F_ce, act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, info["epsilon"]
-    )
+    if info["metabolic_model"] == "umberger":
+        # post-processing model of the toolbox (not smooth): needs the excitation state and vmax
+        edot = metabolics.umberger_rate(
+            F_ce, act_states[:-1, e_idx], act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, vmax
+        )
+    else:
+        edot = metabolics.bhargava_act_rate(
+            F_ce, act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, info["epsilon"], lengthening_heat=info["lengthening_heat"]
+        )
     rate = jnp.sum(jnp.mean(edot, axis=0)) / info["mass"]
     speed = jnp.linalg.norm(jnp.ravel(globals_.speed))
     cot = (rate + 1.0) / speed / info["gravity"]

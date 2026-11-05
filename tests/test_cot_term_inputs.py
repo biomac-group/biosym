@@ -2,11 +2,14 @@
 
 from types import SimpleNamespace
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from biosym.model.actuators import metabolics
-from biosym.objectives import cot_term
+from biosym.objectives import cot_term, metabolic_cost_term
+
+jax.config.update("jax_enable_x64", True)
 
 
 class _States:
@@ -46,14 +49,15 @@ def test_inputs_are_the_toolbox_ones():
     states = _States(jnp.asarray(np.concatenate([lce, act, np.zeros((n, 2))], axis=1)))
     glob = SimpleNamespace(dur=jnp.array([dur]), speed=jnp.array([1.3]))
     consts = SimpleNamespace(actuator_model=jnp.zeros(0), replace=lambda actuator_model: SimpleNamespace(actuator_model=actuator_model))
-    info = {"n_nodes": n, "s_slice": (0, 6), "c_slice": (0, 0), "mass": mass, "gravity": 9.81, "epsilon": eps, "exponent": "log"}
+    info = {"n_nodes": n, "s_slice": (0, 6), "c_slice": (0, 0), "mass": mass, "gravity": 9.81, "epsilon": eps, "exponent": "log",
+            "metabolic_model": "bhargavaact", "lengthening_heat": True}
 
     # The pennated muscle's alpha0 is 0.43 rad but the stub member uses sin(alpha0) = 0.4: keep them equal.
     sin_a0 = np.array([0.4, 0.0])
     got = cot_term.objfun(
         states, glob, SimpleNamespace(), {"constants": consts}, info, _Member(),
-        (jnp.asarray(fmax), jnp.asarray(lopt), jnp.asarray(width), jnp.asarray(ft), jnp.asarray(sin_a0), jnp.asarray(penn)),
-        (np.array([0, 1]), np.array([2, 3])),
+        (jnp.asarray(fmax), jnp.asarray(lopt), jnp.asarray(width), jnp.asarray(ft), jnp.asarray(sin_a0), jnp.asarray(penn), None),
+        (np.array([0, 1]), np.array([2, 3]), None),
     )
 
     # Independent computation of what the toolbox passes.
@@ -69,3 +73,11 @@ def test_inputs_are_the_toolbox_ones():
     rate = edot.mean(0).sum() / mass
     expected = np.log((rate + 1) / 1.3 / 9.81)
     np.testing.assert_allclose(float(got), expected, rtol=1e-10)
+
+    # metabolic_cost_term is gravity times the plain cost of transport: (rate + 1 W/kg) / speed in J/(kg m)
+    cost = metabolic_cost_term.objfun(
+        states, glob, model=SimpleNamespace(), settings={"constants": consts}, info={**info, "exponent": 1.0}, member=_Member(),
+        mc=(jnp.asarray(fmax), jnp.asarray(lopt), jnp.asarray(width), jnp.asarray(ft), jnp.asarray(sin_a0), jnp.asarray(penn), None),
+        idx=(np.array([0, 1]), np.array([2, 3]), None),
+    )
+    np.testing.assert_allclose(float(cost), (rate + 1) / 1.3, rtol=1e-10)

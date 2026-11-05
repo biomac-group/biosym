@@ -51,7 +51,7 @@ class Objective(BaseObjective):
             for side, tag in (("right", "r"), ("left", "l"))
         }
         consts = model.default_constants
-        self.body_weight = float(np.sum(np.asarray(consts.mass)) * np.linalg.norm(np.asarray(consts.g)))
+        self.body_weight = float(model.reference_body_weight())
         self.obj_settings = {"constants": consts}
 
     @staticmethod
