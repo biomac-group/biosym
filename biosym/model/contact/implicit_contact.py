@@ -2,7 +2,7 @@
 Implicit ground contact: the contact forces are decision variables.
 
 The BioMAC-Sim-Toolbox treats the contact forces as states tied to the contact law by constraints. This wraps any
-explicit contact model (``biomacsphere``, ``huntcrossley``, ...) the same way:
+explicit contact model (``huntcrossley``, ``springdamper``, ...) the same way:
 
 * every body that receives contact forces gets six states, ``F_xyz`` [body weights] and ``M_xyz`` [body weights x m],
   the force and the moment about the body origin in the ground frame, as ``BaseContact.forward`` returns them;
@@ -13,6 +13,16 @@ explicit contact model (``biomacsphere``, ``huntcrossley``, ...) the same way:
 Consequences: contact forces enter the prior (and any other objective) as free variables with a tight constraint instead
 of as a stiff function of ``q`` and ``qd``, and a stiff law no longer sits inside the dynamics residual's Jacobian.
 Selected with ``implicit="true"`` on the ``<ground_contact_model>`` of a contact XML.
+
+Which states carry the load is chosen with ``contact_states``:
+
+* ``wrench`` (default): per body ``Fx Fy Fz Mx My Mz`` -- the force [body weights] and the moment about the body origin
+  [body weights x m], both in the ground frame.
+* ``cop``: per body ``Fx Fy Fz Rx Ry Rz My`` -- the force, the centre of pressure ``R`` [m] relative to the body origin in the
+  ground frame, and the free moment ``My`` about the vertical [body weights x m]. The dynamics compute the moment as
+  ``M = R x F + My e_y``. One more row per body ties ``R`` to the ground plane, ``Ry + y_origin = 0``, so there is one more
+  state and one more constraint per body than with ``wrench``. ``R`` is bounded (``cop_bound``, default 1 m): where the
+  force is zero the centre of pressure is undetermined and only the bounds keep it finite.
 """
 
 import jax
@@ -20,6 +30,8 @@ import jax.numpy as jnp
 import numpy as np
 
 _COMPONENTS = ("Fx", "Fy", "Fz", "Mx", "My", "Mz")
+_COP_COMPONENTS = ("Fx", "Fy", "Fz", "Rx", "Ry", "Rz", "My")
+_F_EPS = 1e-3          # [body weights] below this the centre of pressure of an initial guess is set to the origin
 
 
 class ImplicitContact:
@@ -27,17 +39,23 @@ class ImplicitContact:
 
     implicit = True
 
-    def __init__(self, inner, velocity="instantaneous"):
+    def __init__(self, inner, velocity="instantaneous", states="wrench", cop_bound=1.0):
         if velocity not in ("instantaneous", "backward_difference"):
             raise ValueError(f"velocity must be 'instantaneous' or 'backward_difference', got {velocity!r}")
+        if states not in ("wrench", "cop"):
+            raise ValueError(f"contact_states must be 'wrench' or 'cop', got {states!r}")
         self.inner = inner
         self.bodies = list(inner.get_bodies())
         self.velocity = velocity
+        self.states = states
+        self.cop_bound = float(cop_bound)
+        self._n_per_body = 6 if states == "wrench" else 7
         self._body_weight = None
+        self._origin_idx = None
 
     def __getattr__(self, name):
         # everything else (geometries, depth_fn, force_fn, plot, ...) is the wrapped law's
-        if name in ("inner", "bodies", "_body_weight") or name.startswith("__"):
+        if name in ("inner", "bodies", "_body_weight", "states", "cop_bound", "_n_per_body", "_origin_idx") or name.startswith("__"):
             raise AttributeError(name)
         return getattr(self.inner, name)
 
@@ -49,14 +67,15 @@ class ImplicitContact:
         return len(self.bodies)
 
     def get_n_states(self):
-        return 6 * len(self.bodies)
+        return self._n_per_body * len(self.bodies)
 
     def get_n_constants(self):
         return self.inner.get_n_constants()
 
     @property
     def state_vector(self):
-        return [f"gc_{b}_{c}" for b in self.bodies for c in _COMPONENTS]
+        components = _COMPONENTS if self.states == "wrench" else _COP_COMPONENTS
+        return [f"gc_{b}_{c}" for b in self.bodies for c in components]
 
     def get_states(self):
         return self.state_vector
@@ -72,11 +91,57 @@ class ImplicitContact:
         self.inner.reset()
 
     # ---- dynamics side: the states are the loads
+    def _wrench(self, gc):
+        """Force [BW] and moment about the body origin [BW m] per body, ``(..., bodies, 6)``, from the contact states."""
+        block = gc.reshape(gc.shape[:-1] + (len(self.bodies), self._n_per_body))
+        if self.states == "wrench":
+            return block
+        force, r, free = block[..., :3], block[..., 3:6], block[..., 6]
+        moment = jnp.cross(r, force) + free[..., None] * jnp.array([0.0, 1.0, 0.0], dtype=block.dtype)
+        return jnp.concatenate([force, moment], axis=-1)
+
     def forward(self, states, constants, model):
         """Forces and moments per body (ground frame, N and N m) read from the contact states."""
-        gc = jnp.asarray(states.gc_model)
-        block = gc.reshape(gc.shape[:-1] + (len(self.bodies), 6)) * self._body_weight
+        block = self._wrench(jnp.asarray(states.gc_model)) * self._body_weight
         return block[..., :3], block[..., 3:]
+
+    def state_bounds(self):
+        """Lower and upper bound of the contact states of one node: +-1e3, and for ``cop`` the centre of pressure within
+        ``cop_bound`` (``Ry`` within twice that)."""
+        lo = np.full((len(self.bodies), self._n_per_body), -1e3)
+        hi = np.full_like(lo, 1e3)
+        if self.states == "cop":
+            lo[:, 3:6], hi[:, 3:6] = -self.cop_bound, self.cop_bound
+            lo[:, 4], hi[:, 4] = -2 * self.cop_bound, 2 * self.cop_bound
+        return lo.reshape(-1), hi.reshape(-1)
+
+    def _origin_height(self, q, constants):
+        """Height of the contact bodies' origins, ``(bodies,)``."""
+        if self._origin_idx is None:
+            names = list(self.inner._kin.body_names)
+            self._origin_idx = np.array([names.index(b) for b in self.bodies], dtype=int)
+        _, p = self.inner._kin.poses(q, constants.filter("model").to_array())
+        return p[self._origin_idx, 1]
+
+    def _cop_from_wrench(self, wrench, origin_height):
+        """Contact states ``cop`` that carry a wrench ``(..., bodies, 6)``; the centre of pressure on the ground plane."""
+        force, moment = wrench[..., :3], wrench[..., 3:]
+        loaded = jnp.abs(force[..., 1]) > _F_EPS
+        fy = jnp.where(loaded, force[..., 1], 1.0)
+        ry = -origin_height
+        rz = jnp.where(loaded, (ry * force[..., 2] - moment[..., 0]) / fy, 0.0)
+        rx = jnp.where(loaded, (moment[..., 2] + ry * force[..., 0]) / fy, 0.0)
+        free = moment[..., 1] - rz * force[..., 0] + rx * force[..., 2]
+        return jnp.concatenate([force, jnp.stack([rx, ry, rz], axis=-1), free[..., None]], axis=-1)
+
+    def _gap(self, node, law, constants):
+        """State minus law per body, flattened; for ``cop`` the wrench rows plus the row putting the centre of pressure
+        on the ground plane."""
+        gc = jnp.asarray(node.gc_model).reshape(len(self.bodies), self._n_per_body)
+        if self.states == "wrench":
+            return (gc - law).reshape(-1)
+        plane = gc[:, 4] + self._origin_height(node.q, constants)
+        return jnp.concatenate([self._wrench(gc.reshape(-1)) - law, plane[:, None]], axis=-1).reshape(-1)
 
     # ---- the law, normalised like the states
     def law(self, node, constants, model):
@@ -87,12 +152,13 @@ class ImplicitContact:
     def initial_gc_states(self, states, constants, model):
         """Contact states that satisfy the law at every node of ``states`` (flat ``(nodes, 6 bodies)``)."""
         law = jax.vmap(lambda node: self.law(node, constants, model))(states)
+        if self.states == "cop":
+            law = self._cop_from_wrench(law, jax.vmap(lambda q: self._origin_height(q, constants))(jnp.asarray(states.q)))
         return law.reshape(law.shape[0], -1)
 
     # ---- constraints: state = law
     def _residual(self, node, constants, model):
-        gc = jnp.asarray(node.gc_model).reshape(len(self.bodies), 6)
-        return (gc - self.law(node, constants, model)).reshape(-1)
+        return self._gap(node, self.law(node, constants, model), constants)
 
     def _residual_bd(self, node, q_prev, dur, n_intervals, constants, model):
         """Residual with the contact points' velocity taken as the backward difference of their positions, as the toolbox
@@ -106,17 +172,17 @@ class ImplicitContact:
         moments = jnp.cross(app - body_pos[inner._contrib_fk_idx], forces)
         law = jnp.concatenate([inner._aggregate_to_bodies(forces, inner._contrib_body_slot),
                                inner._aggregate_to_bodies(moments, inner._contrib_body_slot)], axis=-1) / self._body_weight
-        return (jnp.asarray(node.gc_model).reshape(len(self.bodies), 6) - law).reshape(-1)
+        return self._gap(node, law, constants)
 
     def _first_node(self):
         # instantaneous: constrained on nodes 0..n-1; backward difference: on nodes 1..n (node 0 is the mirror of node n)
         return 1 if self.velocity == "backward_difference" else 0
 
     def get_n_constraints(self, model=None, settings=None, *args, **kwargs):
-        return 6 * len(self.bodies) * int(settings["nnodes"]) if settings is not None else 0
+        return self.get_n_states() * int(settings["nnodes"]) if settings is not None else 0
 
     def get_nnz(self, model, settings):
-        nq, nc = int(model.coordinates.n), 6 * len(self.bodies)
+        nq, nc = int(model.coordinates.n), self.get_n_states()
         n = int(settings["nnodes"])
         if self.velocity == "backward_difference":
             return n * nc * (2 * nq + nc + nq + 1)
@@ -138,7 +204,7 @@ class ImplicitContact:
         states_list, globals_ = states
         inner_states = states_list.states if hasattr(states_list, "states") else states_list
         n = int(settings["nnodes"])
-        nq, nc = int(model.coordinates.n), 6 * len(self.bodies)
+        nq, nc = int(model.coordinates.n), self.get_n_states()
         if self.velocity == "backward_difference":
             return self._jacobian_bd(inner_states, globals_, constants, model, settings, n, nq, nc)
         nodes = inner_states[:n]

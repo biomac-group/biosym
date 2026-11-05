@@ -85,7 +85,6 @@ _DEFAULT_GEOMETRY_TYPE = "ContactPoint"
 _FORCE_LAWS = {
     "huntcrossley": lambda pairs, p: contact_huntcrossley.HuntCrossley(pairs, **p),
     "springdamper": lambda pairs, p: contact_springdamper.SpringDamper(pairs, **p),
-    "biomacsphere": lambda pairs, p: contact_biomacsphere.BiomacSphere(pairs, **p),
 }
 
 # Force law assumed by the xml format when none is named in the file.
@@ -205,7 +204,9 @@ def get_from_xml(file_path, body_weight=None):
             member.application_point = value
     if str(root.get("implicit", "false")).lower() in ("true", "1", "yes"):
         # contact forces as decision variables tied to the law by constraints (see implicit_contact)
-        contact = implicit_contact.ImplicitContact(contact, velocity=root.get("contact_velocity", "instantaneous"))
+        contact = implicit_contact.ImplicitContact(contact, velocity=root.get("contact_velocity", "instantaneous"),
+                                                   states=root.get("contact_states", "wrench"),
+                                                   cop_bound=float(root.get("cop_bound", 1.0)))
     return contact
 
 
@@ -303,7 +304,7 @@ def _read_xml_force_params(force_law, attr):
             ("b", float(attr("b", 0.0))),
             ("mu", float(attr("mu", 0.0))),
         )
-    if force_law in ("huntcrossley", "biomacsphere"):
+    if force_law == "huntcrossley":
         return (
             ("stiffness", float(attr("stiffness", attr("k", 1.0)))),
             ("dissipation", float(attr("dissipation", 0.0))),
