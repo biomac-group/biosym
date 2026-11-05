@@ -107,6 +107,7 @@ def penetration_decompose(a, b, normal, depth, contact_point):
     normal_speed = _dot(relative_vel, normal)          # rate of separation along normal
     return {
         "depth": depth,
+        "angular_velocity": a["omega"],                 # of a's body, ground frame (n, 3)
         "normal_velocity": -normal_speed,               # positive => penetration increasing
         "tangential_velocity": relative_vel - normal_speed[:, None] * normal,
         "normal": normal,

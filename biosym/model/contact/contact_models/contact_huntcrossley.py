@@ -64,7 +64,10 @@ class HuntCrossley(BaseContact):
     towards ground" term) that keeps a nonzero force gradient even where the
     smoothed x_+ has flattened out away from contact.
 
-    Friction (smoothed three-coefficient model):
+    Friction (smoothed three-coefficient model), evaluated at the slip velocity vt
+    of the contact station R - x_+/2 below the sphere centre, i.e. the centre's
+    tangential velocity plus omega x (-(R - x_+/2) n), so a rolling foot does not
+    slip:
         F_f = -f_n * [ blend * vt / sqrt(|vt|^2 + v_t^2) + uv * vt ]
         blend = ud + 2 (us - ud) / (1 + |vt|^2 / v_t^2)
     static (us) blending to dynamic (ud) with slip, plus viscous (uv). The
@@ -178,10 +181,17 @@ class HuntCrossley(BaseContact):
         x = pen["depth"]                     # (n,)   penetration depth
         xdot = pen["normal_velocity"]        # (n,)   its rate
         normal = pen["normal"]               # (n, 3) outward unit normal
-        vt = pen["tangential_velocity"]      # (n, 3) slip velocity
+        vt = pen["tangential_velocity"]      # (n, 3) tangential velocity of the sphere centre
 
         # Smooth positive depth: ~x when penetrating, ~0 when clear.
         x_pos = 0.5 * (jnp.sqrt(x ** 2 + self.eps_depth ** 2) + x)
+
+        # Slip velocity: friction acts at the station R - x_+/2 below the sphere
+        # centre, so the body's rotation adds omega x (-(R - x_+/2) n). A foot
+        # that rolls without sliding has zero slip.
+        radius = jnp.asarray([float(f.radius) for f, _ in self.pairs], dtype=x.dtype)
+        lever = (radius - 0.5 * x_pos)[:, None]
+        vt = vt + jnp.cross(pen["angular_velocity"], -lever * normal)
 
         # Hertzian elastic term with Hunt-Crossley dissipation, plus a small
         # bias linear in raw (unsmoothed) depth so a nonzero gradient toward

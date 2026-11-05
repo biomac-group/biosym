@@ -33,7 +33,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from biosym.model.contact import base_contact, base_geometry, multi_contact
+from biosym.model.contact import base_contact, base_geometry, implicit_contact, multi_contact
 from biosym.model.contact.contact_geometries import *
 from biosym.model.contact.contact_models import *
 
@@ -85,6 +85,7 @@ _DEFAULT_GEOMETRY_TYPE = "ContactPoint"
 _FORCE_LAWS = {
     "huntcrossley": lambda pairs, p: contact_huntcrossley.HuntCrossley(pairs, **p),
     "springdamper": lambda pairs, p: contact_springdamper.SpringDamper(pairs, **p),
+    "biomacsphere": lambda pairs, p: contact_biomacsphere.BiomacSphere(pairs, **p),
 }
 
 # Force law assumed by the xml format when none is named in the file.
@@ -192,7 +193,20 @@ def get_from_xml(file_path, body_weight=None):
     stateful_constructor = _STATEFUL_MODELS.get(root.get("type"))
     if stateful_constructor is not None:
         return stateful_constructor(root)
-    return _assemble(_parse_xml(file_path))
+    contact = _assemble(_parse_xml(file_path))
+    application_point = root.get("application_point")
+    if application_point is not None:
+        # where the contact force acts: "contact" (default, midway into the overlap) or "center" (the sphere centre, as in
+        # the BioMAC toolbox); see BaseContact
+        value = application_point.strip().lower()
+        if value not in ("contact", "center"):
+            raise ValueError(f"application_point must be 'contact' or 'center', got {application_point!r}")
+        for member in getattr(contact, "models", None) or [contact]:
+            member.application_point = value
+    if str(root.get("implicit", "false")).lower() in ("true", "1", "yes"):
+        # contact forces as decision variables tied to the law by constraints (see implicit_contact)
+        contact = implicit_contact.ImplicitContact(contact, velocity=root.get("contact_velocity", "instantaneous"))
+    return contact
 
 
 def get_from_osim(contact_geometries, forces, body_weight=None):
@@ -289,7 +303,7 @@ def _read_xml_force_params(force_law, attr):
             ("b", float(attr("b", 0.0))),
             ("mu", float(attr("mu", 0.0))),
         )
-    if force_law == "huntcrossley":
+    if force_law in ("huntcrossley", "biomacsphere"):
         return (
             ("stiffness", float(attr("stiffness", attr("k", 1.0)))),
             ("dissipation", float(attr("dissipation", 0.0))),

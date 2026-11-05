@@ -208,9 +208,9 @@ class BaseContact(ABC):
     # ------------------------------------------------------------------
     def _geometry_kinematics(self, q, qd, consts):
         """
-        Positions (n_geo, 3), velocities (n_geo, 3) and normals (n_geo, 3) of
-        every geometry in the ground frame, and the body origins
-        (n_bodies, 3). Velocities are J(q) qd, by forward-mode autodiff of the
+        Positions (n_geo, 3), velocities (n_geo, 3), normals (n_geo, 3) and
+        angular velocities (n_geo, 3) of every geometry in the ground frame, and
+        the body origins (n_bodies, 3). Velocities are J(q) qd, by forward-mode autodiff of the
         positions along qd: exact, and no symbolic derivative is needed.
         """
         nb = self._kin.n_bodies
@@ -224,17 +224,20 @@ class BaseContact(ABC):
             Rg = R[self._geo_body]
             pos = p[self._geo_body] + jnp.einsum("gij,gj->gi", Rg, local)
             nrm = jnp.einsum("gij,gj->gi", Rg, local_n)
-            return pos, nrm, p[:nb]
+            return pos, nrm, p[:nb], Rg
 
-        (pos, nrm, body_pos), (vel, _, _) = jax.jvp(placed, (q,), (qd,))
-        return pos, vel, nrm, body_pos
+        (pos, nrm, body_pos, Rg), (vel, _, _, Rg_dot) = jax.jvp(placed, (q,), (qd,))
+        W = jnp.einsum("gij,gkj->gik", Rg_dot, Rg)               # Rdot R^T, skew: omega_hat in ground
+        omega = 0.5 * jnp.stack([W[:, 2, 1] - W[:, 1, 2], W[:, 0, 2] - W[:, 2, 0],
+                                 W[:, 1, 0] - W[:, 0, 1]], axis=1)
+        return pos, vel, nrm, body_pos, omega
 
-    def _pair_penetration(self, pos, vel, nrm):
+    def _pair_penetration(self, pos, vel, nrm, omega):
         """Standard penetration dict of arrays, one row per pair, pair order."""
         rad = jnp.asarray(self._geo_radius, dtype=pos.dtype)
 
         def side(g):
-            return {"pos": pos[g], "vel": vel[g], "normal": nrm[g], "radius": rad[g]}
+            return {"pos": pos[g], "vel": vel[g], "normal": nrm[g], "radius": rad[g], "omega": omega[g]}
 
         pens = [rule(side(self._pair_f[idx]), side(self._pair_o[idx])) for rule, idx in self._groups]
         if self._single_group_in_order:
@@ -247,15 +250,15 @@ class BaseContact(ABC):
         reference points P (each (n_contrib, 3)), the body origins, and the
         penetration dict.
         """
-        pos, vel, nrm, body_pos = self._geometry_kinematics(q, qd, consts)
-        F, A, P, pen = self._contributions_from_geometry(pos, vel, nrm)
+        pos, vel, nrm, body_pos, omega = self._geometry_kinematics(q, qd, consts)
+        F, A, P, pen = self._contributions_from_geometry(pos, vel, nrm, omega)
         return F, A, P, body_pos, pen
 
-    def _contributions_from_geometry(self, pos, vel, nrm):
-        """F, A, P and the penetration dict from geometry positions, velocities
-        and normals (each (n_geo, 3)). Shared by the standalone evaluation above
+    def _contributions_from_geometry(self, pos, vel, nrm, omega):
+        """F, A, P and the penetration dict from geometry positions, velocities,
+        normals and angular velocities (each (n_geo, 3)). Shared by the standalone evaluation above
         and by forward_from_kinematics, which gets them from RNEA instead."""
-        pen = self._pair_penetration(pos, vel, nrm)
+        pen = self._pair_penetration(pos, vel, nrm, omega)
         f_pair = self._pair_force(pen)                                   # (n_pairs, 3)
         if self.application_point == "contact":
             app_pair = pen["contact_point"]
@@ -308,8 +311,8 @@ class BaseContact(ABC):
         qd = x[self._nq : self._nq + self._nqd]
         consts = x[self._n_state_syms :]
         if which in ("kin", "depth"):
-            pos, vel, nrm, _ = self._geometry_kinematics(q, qd, consts)
-            pen = self._pair_penetration(pos, vel, nrm)
+            pos, vel, nrm, _, omega = self._geometry_kinematics(q, qd, consts)
+            pen = self._pair_penetration(pos, vel, nrm, omega)
             if which == "depth":
                 return pen["depth"]
             return jnp.concatenate([pen["tangential_velocity"], pen["normal"]], axis=1)
@@ -372,18 +375,19 @@ class BaseContact(ABC):
             "tangential_velocity": jnp.zeros((n, 3)),
             "normal": e,
             "contact_point": jnp.zeros((n, 3)),
+            "angular_velocity": jnp.zeros((n, 3)),
         }
         return self._pair_force(pen)[:, 1]
 
     # Per-geometry evaluation, used by BaseGeometry.get_position/get_velocity.
     def geometry_positions_velocities(self, states, constants):
         consts = constants.filter("model").to_array()
-        pos, vel, _, _ = self._geometry_kinematics(jnp.asarray(states.q), jnp.asarray(states.qd), consts)
+        pos, vel, _, _, _ = self._geometry_kinematics(jnp.asarray(states.q), jnp.asarray(states.qd), consts)
         return pos, vel
 
     def geometry_normals(self, states, constants):
         consts = constants.filter("model").to_array()
-        _, _, nrm, _ = self._geometry_kinematics(jnp.asarray(states.q), jnp.asarray(states.qd), consts)
+        _, _, nrm, _, _ = self._geometry_kinematics(jnp.asarray(states.q), jnp.asarray(states.qd), consts)
         return nrm
 
     def _configure_plot_frame(self, slope_deg):
@@ -558,8 +562,9 @@ class BaseContact(ABC):
         pos = p_ext[body] + jnp.einsum("gji,gj->gi", Rg, local)
         vel = jnp.einsum("gji,gj->gi", Rg, v_origin + jnp.cross(omega, local))
         nrm = jnp.einsum("gji,gj->gi", Rg, local_n)
+        omega_ground = jnp.einsum("gji,gj->gi", Rg, omega)
 
-        F, A, _, _ = self._contributions_from_geometry(pos, vel, nrm)
+        F, A, _, _ = self._contributions_from_geometry(pos, vel, nrm, omega_ground)
         moments = jnp.cross(A - p[self._contrib_fk_idx], F)
         return (self._aggregate_to_bodies(F, self._contrib_body_slot),
                 self._aggregate_to_bodies(moments, self._contrib_body_slot))
