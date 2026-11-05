@@ -221,6 +221,12 @@ def process_collocation_settings(model, settings):
         gc_model=max_generic.gc_model + 1e3
     )
 
+    contact = getattr(model, "gc_model", None)
+    if hasattr(contact, "state_bounds"):       # an implicit contact model bounds its own states
+        lo, hi = contact.state_bounds()
+        min_generic = min_generic.replace(gc_model=jnp.asarray(lo))
+        max_generic = max_generic.replace(gc_model=jnp.asarray(hi))
+
     settings["bounds"]["min"] = states.concatenate(
         [min_generic] * settings["nnodes_dur"]
     )

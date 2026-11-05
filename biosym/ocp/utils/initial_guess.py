@@ -73,7 +73,26 @@ def set_pose(initial_guess_states, pose, model, verbose=True):
 
     return initial_guess_states.replace(q=jnp.asarray(q))
 
+def _with_contact_states(initial_guess_states, model):
+    """Fill the states of an implicit contact model with the law's values at the guess (a guess file made without them
+    has none), so that the contact constraints start satisfied."""
+    contact = getattr(model, "gc_model", None)
+    if contact is None or not hasattr(contact, "initial_gc_states") or initial_guess_states is None:
+        return initial_guess_states
+    gc = initial_guess_states.gc_model
+    if gc is not None and np.shape(gc)[-1] == contact.get_n_states() and float(jnp.abs(jnp.asarray(gc)).max()) > 0.0:
+        return initial_guess_states
+    q = initial_guess_states.q
+    filled = initial_guess_states.replace(gc_model=jnp.zeros((q.shape[0], contact.get_n_states())))
+    return filled.replace(gc_model=contact.initial_gc_states(filled, model.default_constants, model))
+
+
 def make_initial_guess(model, settings, initial_guess):
+    initial_guess_states, initial_guess_globals = _make_initial_guess(model, settings, initial_guess)
+    return _with_contact_states(initial_guess_states, model), initial_guess_globals
+
+
+def _make_initial_guess(model, settings, initial_guess):
     """
     Set up the initial guess for the collocation problem.
     """
