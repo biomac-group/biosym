@@ -106,7 +106,7 @@ DEFINITIONS = {
         mechanical, not metabolic.""",
     "contacts": """
         Forces from the contact model at each node (per contact geometry where available).
-        loaded = vertical force > load_frac * BW. duty = loaded fraction of the stride; peak /
+        loaded = vertical force > load_frac * BW (default 5 % BW). duty = loaded fraction of the stride; peak /
         mean % BW over the stride. friction ratio = |horizontal force| / vertical force on
         loaded nodes; cone = ratio / mu. slip = horizontal speed of the contact point between
         consecutive loaded nodes. touchdown = first loaded node after an unloaded one (node

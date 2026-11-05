@@ -199,9 +199,193 @@ def find_geometry_dir(osim_file, geometry_dir=None):
     return None
 
 
-def motion_from_solution(solution, model, cycles=1):
+def pelvis_drift(pelvis):
+    """
+    Horizontal travel to subtract from a motion so that the pelvis stays put.
+
+    The pelvis path loses its straight start-to-end line and its mean: it still sways with the
+    gait, but is centred on the origin and ends where it started.
+
+    Parameters
+    ----------
+    pelvis : numpy.ndarray
+        Pelvis origin per frame ``(frames, 3)``, y up.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(frames, 3)`` offsets in x and z (y is 0); subtract them from every body position.
+    """
+    xz = np.asarray(pelvis, float)[:, [0, 2]]
+    t = np.linspace(0.0, 1.0, len(xz))[:, None]
+    sway = xz - (xz[:1] + (xz[-1:] - xz[:1]) * t)
+    sway = sway - sway.mean(axis=0)
+    shift = np.zeros((len(xz), 3))
+    shift[:, [0, 2]] = xz - sway
+    return shift
+
+
+def contact_spheres(model):
+    """
+    Contact spheres of a model's ground contact.
+
+    Parameters
+    ----------
+    model : BiosymModel
+
+    Returns
+    -------
+    list of dict
+        One ``{"body", "pos", "radius", "name"}`` per sphere attached to a body (``pos`` in
+        the body frame); empty when the model has no sphere contact.
+    """
+    contact = getattr(model, "contact_model", None) or getattr(model, "gc_model", None)
+    if contact is None:
+        return []
+    spheres, seen = [], set()
+    for member in getattr(contact, "models", None) or [contact]:
+        for g in getattr(member, "geometries", []):
+            radius = float(g.get_radius()) if hasattr(g, "get_radius") else 0.0
+            if radius > 0.0 and g.parent_body != "ground_frame" and id(g) not in seen:
+                seen.add(id(g))
+                spheres.append({"body": g.parent_body, "pos": np.asarray(g.local_pos, float),
+                                "radius": radius, "name": g.name})
+    return spheres
+
+
+def muscle_paths(osim_file):
+    """
+    Muscle lines of action from the path points of an OpenSim file.
+
+    Parameters
+    ----------
+    osim_file : str or Path
+        OpenSim model with muscles whose ``GeometryPath`` lists ``PathPoint``s (and
+        ``ConditionalPathPoint``s) in the ``PathPointSet``.
+
+    Returns
+    -------
+    list of dict
+        One ``{"name", "bodies", "points"}`` per muscle, in file order and without the
+        template muscle ``default``: the body of each path point and its location in that body's
+        frame ``(n_points, 3)``. ``MovingPathPoint``s (location driven by a coordinate) are
+        skipped, so the line runs between their neighbours; wrapping surfaces are ignored.
+    """
+    import xml.etree.ElementTree as ET
+
+    out = []
+    for el in ET.parse(osim_file).getroot().iter():
+        name = el.get("name")
+        if not el.tag.endswith("Muscle") or name in (None, "default"):
+            continue
+        bodies, points = [], []
+        for pt in el.findall(".//PathPointSet/objects/*"):
+            if pt.tag not in ("PathPoint", "ConditionalPathPoint"):
+                continue
+            body = (pt.findtext("socket_parent_frame") or pt.findtext("body") or "").strip().rsplit("/", 1)[-1]
+            loc = pt.findtext("location")
+            if body and loc:
+                bodies.append(body)
+                points.append([float(v) for v in loc.split()])
+        if len(points) >= 2:
+            out.append({"name": name, "bodies": bodies, "points": np.asarray(points)})
+    return out
+
+
+def periodic_symmetry(settings):
+    """
+    Whether a saved problem is a half cycle, and which coordinates its mirror negates.
+
+    Parameters
+    ----------
+    settings : dict or None
+        The problem settings saved with a result (third entry of the pickle).
+
+    Returns
+    -------
+    tuple
+        ``(symmetric, mirror_negate)`` of its periodicity constraint; ``(False, None)`` when
+        there is none.
+    """
+    for constraint in (settings or {}).get("constraints", []) or []:
+        if constraint.get("name") == "periodicity":
+            args = constraint.get("args", {}) or {}
+            return bool(args.get("symmetry", False)), args.get("mirror_negate")
+    return False, None
+
+
+def expand_half_cycle(q, names, mirror_negate=None):
+    """
+    Full gait cycle of a half-cycle solution.
+
+    A half cycle ends in the left/right mirror image of where it starts (the periodicity
+    constraint ``x_0 = M x_end``); the second half of the stride is therefore the first one
+    mirrored: left and right coordinates swapped, the ``mirror_negate`` coordinates
+    (and nothing else) sign-flipped, and ``pelvis_tx`` carried on by one more half-cycle
+    distance.
+
+    Parameters
+    ----------
+    q : numpy.ndarray
+        Half-cycle coordinates ``(nodes, n_q)``; the last node is the mirrored first one.
+    names : sequence of str
+        Coordinate names in column order, with or without the ``q_`` prefix.
+    mirror_negate : iterable of str, optional
+        Coordinates that change sign under the mirror, as in the periodicity constraint.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(2 (nodes - 1) + 1, n_q)``: the full cycle, closed by its first node one stride on.
+    """
+    from biosym.constraints.periodicity import _mirror_name
+
+    names = [str(n).removeprefix("q_") for n in names]
+    flip = {str(n).removeprefix("q_") for n in (mirror_negate or [])}
+    unknown = flip - set(names)
+    if unknown:
+        raise ValueError(f"mirror_negate: not coordinates of this model: {sorted(unknown)}")
+    perm = [names.index(_mirror_name(n)) if _mirror_name(n) in names else i for i, n in enumerate(names)]
+    sign = np.array([-1.0 if n in flip else 1.0 for n in names])
+    tx = names.index("pelvis_tx")
+    half = q[-1, tx] - q[0, tx]
+    second = sign * q[:-1][:, perm]
+    second[:, tx] += half
+    closing = q[:1].copy()
+    closing[0, tx] += 2.0 * half
+    return np.concatenate([q[:-1], second, closing])
+
+
+def _mirror_columns(names):
+    """Column permutation that swaps each muscle with its left/right partner."""
+    from biosym.constraints.periodicity import _mirror_name
+
+    return [names.index(_mirror_name(n)) if _mirror_name(n) in names else i for i, n in enumerate(names)]
+
+
+def _muscle_activation(states, model):
+    """Muscle activations ``(nodes, n_muscles)`` and names of a solution, or ``(None, None)``.
+
+    The muscles lead the actuator state block as ``[Lce, a, e]`` of every muscle, in the order
+    of the OpenSim file; anything else (no file, a different block size) gives no activation.
+    """
+    osim = getattr(model, "osim_file", None)
+    block = getattr(states, "actuator_model", None)
+    if osim is None or block is None or np.ndim(block) != 2:
+        return None, None
+    names = [m["name"] for m in muscle_paths(osim)]
+    n = len(names)
+    if n == 0 or np.shape(block)[1] < 3 * n:
+        return None, None
+    return np.clip(np.asarray(block, dtype=float)[:, n:2 * n], 0.0, 1.0), names
+
+
+def motion_from_solution(solution, model, cycles=1, settings=None):
     """
     Coordinates and times of a solution, tiled over several periodic cycles.
+
+    A half-cycle solution (a periodicity constraint with ``symmetry: true`` in
+    ``settings``) is first expanded to the full cycle with :func:`expand_half_cycle`.
 
     Parameters
     ----------
@@ -213,12 +397,16 @@ def motion_from_solution(solution, model, cycles=1):
     cycles : int
         Number of repetitions. Each one starts one stride (the travelled distance
         of ``pelvis_tx`` over the cycle) further along.
+    settings : dict, optional
+        The problem settings saved with the result; decide whether the solution is a half cycle.
 
     Returns
     -------
     tuple
         Coordinates ``(frames, n_q)``, times ``(frames,)`` and a dict with
-        ``dur``, ``speed`` and ``nnodes``.
+        ``dur``, ``speed`` and ``nnodes``; for a model with an OpenSim file whose muscles
+        match the solution it also has ``activation`` ``(frames, n_muscles)`` and
+        ``muscle_names`` (file order).
     """
     if isinstance(solution, (str, Path)):
         with open(solution, "rb") as f:
@@ -229,6 +417,13 @@ def motion_from_solution(solution, model, cycles=1):
     dur = float(np.ravel(globals_.dur)[0]) if globals_ is not None else float(n)
     speed = float(np.linalg.norm(np.ravel(globals_.speed))) if globals_ is not None else 0.0
     h = dur / max(n - 1, 1)
+    act, muscle_names = _muscle_activation(states, model)
+    symmetric, negate = periodic_symmetry(settings)
+    if symmetric and n > 1:
+        q = expand_half_cycle(q, model.coordinates.names, negate)
+        if act is not None:
+            act = np.concatenate([act[:-1], act[:-1][:, _mirror_columns(muscle_names)], act[:1]])
+        n, dur = len(q), 2.0 * dur
     tx = [c.removeprefix("q_") for c in model.coordinates.names].index("pelvis_tx")
     stride = q[-1, tx] - q[0, tx] if n > 1 else 0.0
     blocks = []
@@ -241,7 +436,11 @@ def motion_from_solution(solution, model, cycles=1):
         last[tx] = stride * (len(blocks) - 1)
         blocks.append(q[-1:] + last)
     q_all = np.concatenate(blocks)
-    return q_all, np.arange(len(q_all)) * h, {"dur": dur, "speed": speed, "nnodes": n}
+    meta = {"dur": dur, "speed": speed, "nnodes": n}
+    if act is not None:
+        meta["activation"] = np.concatenate([act[:-1]] * len(blocks[:-1]) + [act[-1:]]) if n > 1 else act
+        meta["muscle_names"] = muscle_names
+    return q_all, np.arange(len(q_all)) * h, meta
 
 
 # ---------------------------------------------------------------------------
@@ -272,17 +471,28 @@ class Viewer:
         Restart at the end of the motion.
     title : str
         Label of the control panel.
+    muscles : list of dict, optional
+        From :func:`muscle_paths`; drawn as lines through their path points.
+    activation : array-like, optional
+        Muscle activations ``(frames, len(muscles))`` in ``[0, 1]`` that colour the lines
+        (grey-blue at 0, red at 1); without them the lines are uniform.
 
     Notes
     -----
     Controls: play/pause, playback speed, frame slider, camera presets (side,
-    front, top, iso) and a follow-pelvis switch; the camera can always be orbited
+    front, top, iso), a lock-pelvis switch and a switch for the contact spheres
+    (blue; red while they penetrate the ground); the camera can always be orbited
     with the mouse.
     """
 
+    MUSCLE_REST = np.array([150.0, 160.0, 205.0])       # activation 0
+    MUSCLE_ACTIVE = np.array([225.0, 35.0, 35.0])       # activation 1
+    SPHERE_FREE = (70, 130, 220)       # contact sphere above the ground
+    SPHERE_TOUCH = (230, 70, 60)       # sphere penetrating the ground
     PRESETS = {"side": (0.0, 0.9, 3.5), "front": (3.5, 0.9, 0.0), "top": (0.0, 4.5, 0.01), "iso": (2.5, 1.6, 2.5)}
 
-    def __init__(self, model, q, times, meshes=None, port=8080, loop=True, title="biosym"):
+    def __init__(self, model, q, times, meshes=None, port=8080, loop=True, title="biosym",
+                 muscles=None, activation=None):
         import viser
 
         self.times = np.asarray(times, dtype=float)
@@ -294,7 +504,10 @@ class Viewer:
 
         self.server = viser.ViserServer(port=port)
         self.server.scene.set_up_direction("+y")
-        self.server.scene.add_grid("/ground", width=6.0, height=6.0, plane="xz", position=(0.0, 0.0, 0.0))
+        self._cell = 0.5
+        self._ground = self.server.scene.add_grid("/ground", width=6.0, height=6.0, cell_size=self._cell,
+                                                  plane="xz", position=(0.0, 0.0, 0.0))
+        self._shift = self._pelvis_drift()
 
         self._meshes = []
         for m in meshes or []:
@@ -303,6 +516,34 @@ class Viewer:
                     f"/model/{m['body']}/{m['name']}", vertices=m["vertices"], faces=m["faces"],
                     color=(214, 204, 184), flat_shading=False)
                 self._meshes.append((h, self.index[m["body"]]))
+        self._spheres = []
+        for c in contact_spheres(model):
+            if c["body"] in self.index:
+                h = self.server.scene.add_icosphere(
+                    f"/contact/{c['name']}", radius=c["radius"], color=self.SPHERE_FREE,
+                    position=(0.0, 0.0, 0.0), subdivisions=2, opacity=0.55)
+                self._spheres.append([h, self.index[c["body"]], c["pos"], c["radius"], False])
+        self._muscle_bodies = self._muscle_local = self._muscle_ends = self._activation = None
+        usable = [m for m in (muscles or []) if all(b in self.index for b in m["bodies"])]
+        if usable:
+            self._muscle_bodies = np.array([self.index[b] for m in usable for b in m["bodies"]])
+            self._muscle_local = np.concatenate([m["points"] for m in usable])
+            sizes = np.cumsum([0] + [len(m["points"]) for m in usable])
+            # point pairs (a, a + 1) of every muscle, none across two muscles
+            self._muscle_ends = np.array([(i, i + 1) for k in range(len(usable))
+                                          for i in range(sizes[k], sizes[k + 1] - 1)])
+            self._segment_muscle = np.array([k for k in range(len(usable)) for _ in range(sizes[k + 1] - sizes[k] - 1)])
+            act = None if activation is None else np.asarray(activation, float)
+            if act is not None and act.shape[1] == len(muscles):
+                keep = [i for i, m in enumerate(muscles) if m in usable]
+                act = act[:, keep]
+            else:
+                act = None
+            self._activation = act
+            self._n_muscles = len(usable)
+            self._muscle_handle = self.server.scene.add_line_segments(
+                "/muscles", points=np.zeros((len(self._muscle_ends), 2, 3), np.float32),
+                colors=(150, 160, 205), thickness=2.0, thickness_units="screen")
         self._bones = None
         if not self._meshes:
             from biosym.results.data import _body_parents
@@ -315,7 +556,9 @@ class Viewer:
             self.play = self.server.gui.add_checkbox("Play", True)
             self.speed = self.server.gui.add_slider("Speed", min=0.05, max=2.0, step=0.05, initial_value=1.0)
             self.frame = self.server.gui.add_slider("Frame", min=0, max=max(self.n - 1, 1), step=1, initial_value=0)
-            self.follow = self.server.gui.add_checkbox("Follow pelvis", False)
+            self.lock = self.server.gui.add_checkbox("Lock pelvis", True)
+            self.show_spheres = self.server.gui.add_checkbox("Contact spheres", True)
+            self.show_muscles = self.server.gui.add_checkbox("Muscles", self._muscle_ends is not None)
             self._camera = self.server.gui.add_button_group("Camera", tuple(self.PRESETS))
 
         @self._camera.on_click
@@ -325,9 +568,12 @@ class Viewer:
 
         self.show(0)
 
+    def _pelvis_drift(self):
+        """Horizontal pelvis travel taken out when it is locked, ``(frames, 3)``; see :func:`pelvis_drift`."""
+        return pelvis_drift(self.p[:, self.pelvis])
+
     def _target(self):
-        t = self.p[int(self.frame.value), self.pelvis] if self.follow.value else np.array([0.0, 0.9, 0.0])
-        return np.array([t[0], 0.9, t[2]])
+        return np.array([0.0, 0.9, 0.0])
 
     def _aim(self, client, name):
         target = self._target()
@@ -336,11 +582,31 @@ class Viewer:
 
     def show(self, k):
         """Display frame ``k``."""
+        d = self._shift[k] if self.lock.value else np.zeros(3)
+        self._ground.position = (-d[0] % self._cell, 0.0, -d[2] % self._cell)    # the floor moves with the model
         for h, bi in self._meshes:
             h.wxyz = _quat(self.R[k, bi])
-            h.position = self.p[k, bi]
+            h.position = self.p[k, bi] - d
+        for sphere in self._spheres:
+            h, bi, local, radius, touching = sphere
+            h.visible = bool(self.show_spheres.value)
+            centre = self.p[k, bi] + self.R[k, bi] @ local - d
+            h.position = centre
+            touch = bool(centre[1] < radius)
+            if touch != touching:
+                h.color = self.SPHERE_TOUCH if touch else self.SPHERE_FREE
+                sphere[4] = touch
+        if self._muscle_ends is not None:
+            self._muscle_handle.visible = bool(self.show_muscles.value)
+            if self.show_muscles.value:
+                body = self._muscle_bodies
+                world = self.p[k, body] + np.einsum("nij,nj->ni", self.R[k, body], self._muscle_local) - d
+                a = np.full(self._n_muscles, 0.5) if self._activation is None else self._activation[k]
+                rgb = (1.0 - a[:, None]) * self.MUSCLE_REST + a[:, None] * self.MUSCLE_ACTIVE
+                self._muscle_handle.points = world[self._muscle_ends].astype(np.float32)
+                self._muscle_handle.colors = np.repeat(rgb[self._segment_muscle][:, None, :], 2, axis=1).astype(np.uint8)
         if self._bones:
-            seg = np.array([[self.p[k, a], self.p[k, b]] for a, b in self._bones], dtype=np.float32)
+            seg = np.array([[self.p[k, a] - d, self.p[k, b] - d] for a, b in self._bones], dtype=np.float32)
             self.server.scene.add_line_segments("/stick", points=seg, colors=(60, 60, 60), thickness=3.0, thickness_units="screen")
 
     def serve(self):
@@ -358,9 +624,6 @@ class Viewer:
             else:
                 k = float(self.frame.value)
             self.show(int(self.frame.value))
-            if self.follow.value:
-                for client in self.server.get_clients().values():
-                    client.camera.look_at = tuple(self._target())
             time.sleep(1 / 30)
 
     def close(self):
@@ -432,7 +695,8 @@ def save_still(model, q, path, meshes=None, frame=0, views=("side", "front", "to
     return Path(path)
 
 
-def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym"):
+def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym",
+                  settings=None, open_browser=True):
     """
     Open the viewer on a solved problem.
 
@@ -450,17 +714,29 @@ def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block
     block : bool
         Run the playback loop (until Ctrl+C) instead of returning the viewer.
     title : str
+    settings : dict, optional
+        The problem settings saved with the result; a half-cycle problem is expanded to the full cycle.
+    open_browser : bool, optional
+        Open the viewer's page in the default browser, as the optimisation dashboard does. Default True.
 
     Returns
     -------
     Viewer
         The viewer when ``block`` is False.
     """
-    q, t, _ = motion_from_solution(solution, model, cycles)
+    q, t, meta = motion_from_solution(solution, model, cycles, settings)
     folder = find_geometry_dir(getattr(model, "osim_file", None), geometry_dir)
     meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
-    viewer = Viewer(model, q, t, meshes, port=port, title=title)
+    muscles = muscle_paths(model.osim_file) if getattr(model, "osim_file", None) else None
+    viewer = Viewer(model, q, t, meshes, port=port, title=title, muscles=muscles,
+                    activation=meta.get("activation"))
     print(f"Viewer at http://localhost:{port}" + ("" if meshes else "  (no geometry found: stick figure)"))
+    if open_browser:
+        import webbrowser
+        try:
+            webbrowser.open(f"http://localhost:{port}")
+        except Exception as exc:  # no browser available (e.g. a remote shell)
+            print(f"   Could not open a browser ({exc}); open the URL above manually.")
     if not block:
         return viewer
     try:
@@ -478,6 +754,7 @@ def main(argv=None):
     ap.add_argument("--geometry", help="folder with the .vtp meshes")
     ap.add_argument("--cycles", type=int, default=3)
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--no-browser", action="store_true", help="do not open the viewer in the browser")
     ap.add_argument("--still", help="write a PNG of one frame instead of serving the viewer")
     ap.add_argument("--frame", type=int, default=0, help="frame of --still")
     args = ap.parse_args(argv)
@@ -486,15 +763,16 @@ def main(argv=None):
 
     with open(args.result, "rb") as f:
         saved = pickle.load(f)
+    # the forward kinematics stays unbuilt (lazy): the viewer uses the numeric BodyKinematics
     model = BiosymModel(args.model or saved[2]["settings"]["model"], compile_eom=False)
     if args.still:
-        q, _, _ = motion_from_solution(saved[0], model, args.cycles)
+        q, _, _ = motion_from_solution(saved[0], model, args.cycles, saved[2])
         folder = find_geometry_dir(getattr(model, "osim_file", None), args.geometry)
         meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
         print("wrote", save_still(model, q, args.still, meshes, args.frame))
         return
     view_solution(model, saved[0], cycles=args.cycles, geometry_dir=args.geometry,
-                  port=args.port, title=Path(args.result).stem)
+                  port=args.port, title=Path(args.result).stem, settings=saved[2], open_browser=not args.no_browser)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,59 @@ def test_motion_from_solution_tiles_cycles():
     assert meta["dur"] == 2.0 and meta["speed"] == 0.5
 
 
+def test_half_cycle_is_expanded_by_the_mirror():
+    names = ["q_pelvis_tx", "q_pelvis_tz", "q_hip_r", "q_hip_l", "q_lumbar_bending"]
+    model = SimpleNamespace(coordinates=SimpleNamespace(names=names))
+    # last node = mirror of the first one: tx one half stride on, l/r swapped, tz and bending negated
+    first = np.array([0.0, 0.1, 0.5, -0.5, 0.2])
+    mid = np.array([0.3, 0.0, 0.0, 0.1, 0.0])
+    last = np.array([0.6, -0.1, -0.5, 0.5, -0.2])
+    q = np.stack([first, mid, last])
+    settings = {"constraints": [{"name": "periodicity", "args": {
+        "symmetry": True, "mirror_negate": ["pelvis_tz", "lumbar_bending"]}}]}
+    sol = (SimpleNamespace(q=q), SimpleNamespace(dur=np.array([1.0]), speed=np.array([1.2])))
+    qq, t, meta = V.motion_from_solution(sol, model, cycles=1, settings=settings)
+    assert qq.shape == (5, 5) and meta["dur"] == 2.0           # first half, mirrored half, closing node
+    np.testing.assert_allclose(qq[2], last)                    # second half starts at the mirrored first node
+    np.testing.assert_allclose(qq[3], [0.9, 0.0, 0.1, 0.0, 0.0])
+    np.testing.assert_allclose(qq[4], first + [1.2, 0, 0, 0, 0])   # closes one stride on
+    assert V.periodic_symmetry(settings) == (True, ["pelvis_tz", "lumbar_bending"])
+    assert V.periodic_symmetry({}) == (False, None)
+
+
+def test_pelvis_drift_keeps_the_sway_and_the_start():
+    t = np.linspace(0.0, 1.0, 11)
+    pelvis = np.stack([2.0 * t + 0.05 * np.sin(4 * np.pi * t), 0.9 + 0 * t, 0.3 * t + 0.02 * np.cos(2 * np.pi * t)], axis=1)
+    locked = pelvis - pelvis_drift_shift(pelvis)
+    np.testing.assert_allclose(locked[0, [0, 2]], locked[-1, [0, 2]], atol=1e-12)     # ends where it started
+    np.testing.assert_allclose(locked[:, [0, 2]].mean(axis=0), 0.0, atol=1e-12)        # around the origin
+    assert np.abs(locked[:, 0]).max() > 0.01                                           # but it still sways
+    np.testing.assert_allclose(locked[:, 1], pelvis[:, 1])                             # height untouched
+
+
+def pelvis_drift_shift(pelvis):
+    return V.pelvis_drift(pelvis)
+
+
+MUSCLE_OSIM = """<OpenSimDocument><Model><ForceSet><objects>
+ <Thelen2003Muscle name="default"><GeometryPath><PathPointSet><objects/></PathPointSet></GeometryPath></Thelen2003Muscle>
+ <Thelen2003Muscle name="bic_r"><GeometryPath><PathPointSet><objects>
+  <PathPoint name="p1"><socket_parent_frame>/bodyset/pelvis</socket_parent_frame><location>0 0.1 0</location></PathPoint>
+  <MovingPathPoint name="mid"><socket_parent_frame>/bodyset/thigh_r</socket_parent_frame></MovingPathPoint>
+  <PathPoint name="p2"><socket_parent_frame>/bodyset/thigh_r</socket_parent_frame><location>0 -0.2 0.01</location></PathPoint>
+ </objects></PathPointSet></GeometryPath></Thelen2003Muscle>
+</objects></ForceSet></Model></OpenSimDocument>
+"""
+
+
+def test_muscle_paths_read_path_points(tmp_path):
+    (tmp_path / "m.osim").write_text(MUSCLE_OSIM)
+    paths = V.muscle_paths(tmp_path / "m.osim")
+    assert [m["name"] for m in paths] == ["bic_r"]                # the template muscle is skipped
+    assert paths[0]["bodies"] == ["pelvis", "thigh_r"]            # the moving point is skipped
+    np.testing.assert_allclose(paths[0]["points"], [[0, 0.1, 0], [0, -0.2, 0.01]])
+
+
 @pytest.fixture(scope="module")
 def pendulum():
     return BiosymModel("tests/models/pendulum_3d.xml", compile_eom=False)

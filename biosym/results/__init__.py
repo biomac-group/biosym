@@ -133,7 +133,7 @@ DEFAULT_OUTPUTS = ("report", "summary", "mot", "solution")
 def save_results(ocp, solution, path=None, outputs=DEFAULT_OUTPUTS, metrics="all",
                  plots=DEFAULT_PLOTS, plot_format="pdf", osim=None, title=None,
                  full_cycle=None, n_cycles=None, mirror_negate=(), track_bodies=None,
-                 leg_length=None, load_frac=0.02, half_cycle=None, custom_metrics=None,
+                 leg_length=None, load_frac=0.05, half_cycle=None, custom_metrics=None,
                  animation_format="html", animation_kwargs=None, verbose="brief",
                  limbs=None, tracking=None, constants=None, cycle="auto",
                  mot_strides=None, mot_duration=None):
@@ -174,7 +174,7 @@ def save_results(ocp, solution, path=None, outputs=DEFAULT_OUTPUTS, metrics="all
     leg_length : float, optional
         Leg length in m, for the Froude number and relative stride length.
     load_frac : float
-        A contact is loaded above this fraction of body weight.
+        A contact is loaded above this fraction of body weight (default 5 %).
     half_cycle : bool, optional
         Former name of cycle ("half" = True, "full" = False).
     custom_metrics : dict, optional

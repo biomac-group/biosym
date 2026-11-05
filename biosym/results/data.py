@@ -125,7 +125,7 @@ class ResultData(SimpleNamespace):
 # collection
 # ======================================================================
 def collect(ocp, solution, title=None, track_bodies=None, osim_file=None,
-            load_frac=0.02, half_cycle=None, limbs=None, stick=True):
+            load_frac=0.05, half_cycle=None, limbs=None, stick=True):
     """Read a solved problem into a ResultData.
 
     Parameters
@@ -140,7 +140,7 @@ def collect(ocp, solution, title=None, track_bodies=None, osim_file=None,
     osim_file : str, optional
         Only remembered here; used by the OpenSim writer for names and units.
     load_frac : float
-        A contact counts as loaded above this fraction of body weight.
+        A contact counts as loaded above this fraction of body weight (default 5 %).
     half_cycle : bool, optional
         Window is half a cycle (periodicity with left/right symmetry).
         Inferred from the periodicity constraint when omitted.

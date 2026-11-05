@@ -575,7 +575,8 @@ class Collocation:
         if solution is None:
             raise ValueError("Nothing to view: solve the problem or pass a solution.")
         return viewer3d.view_solution(self.model, solution, cycles=cycles, geometry_dir=geometry_dir,
-                                      port=port, block=block, title=self.settings.get("name", "biosym"))
+                                      port=port, block=block, title=self.settings.get("name", "biosym"),
+                                      settings=self.settings)
 
     def save_results(self, path=None, solution=None, **kwargs):
         """
