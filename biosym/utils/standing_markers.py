@@ -4,7 +4,7 @@ from typing import Dict, List
 
 import numpy as np
 import pandas as pd
-from biosym.utils.read_write_files import read_trc
+from biosym.utils.useful_functions import read_trc
 import matplotlib.pyplot as plt
 
 
@@ -24,7 +24,7 @@ def create_standing_markers(
     Parameters
     ----------
     trc_path : str | Path
-        Path to the TRC file. Parsed using ``biosym.utils.read_write_files.read_trc``.
+        Path to the TRC file. Parsed using ``biosym.utils.useful_functions.read_trc``.
     n_samples : int, default 100
         Number of initial samples to average. Clamped to the available rows.
     interpolate_missing : bool, default False

@@ -41,7 +41,10 @@ OpenSim files change; metrics and plots always describe one stride.
 Default: one full stride for periodic problems, the window as solved
 otherwise.
 Outputs (choose any; files are named <stem>_<suffix>)
-------------------------------------------------------
+-----------------------------------------------------
+
+.. code-block:: text
+
   report      <stem>_report.txt     everything, human-readable: solver status,
                                     problem definition, every objective and
                                     constraint, all metrics, warnings, files
@@ -62,15 +65,19 @@ Outputs (choose any; files are named <stem>_<suffix>)
 Default: report, summary, mot, solution -- four files.
 
 Plots (plots=[...], see plots.PLOT_GROUPS)
------------------------------------------
-  summary, kinematics, velocities, accelerations, kinetics, controls, power,
-  muscles, contacts, gait, stick, tracking, convergence. Default: summary, kinematics,
-  kinetics, contacts, gait. Trajectories are drawn over the full stride
-  (a half-stride window plus its mirror); static solutions get bar and
-  range charts.
+------------------------------------------
+
+summary, kinematics, velocities, accelerations, kinetics, controls, power,
+muscles, contacts, gait, stick, tracking, convergence. Default: summary, kinematics,
+kinetics, contacts, gait. Trajectories are drawn over the full stride
+(a half-stride window plus its mirror); static solutions get bar and
+range charts.
 
 Also in this package
 --------------------
+
+.. code-block:: text
+
   stickfigure   plot_stick_figure (formerly biosym.visualization.stickfigure)
   tracking      comparison with experimental IK / GRF (tracking=...)
   compare       compare_results(): several saved solutions side by side
@@ -78,6 +85,9 @@ Also in this package
 
 From the former reporting.py (everything it gave, and where it is now)
 -----------------------------------------------------------------------
+
+.. code-block:: text
+
   objectives with weights and weighted values   report: OBJECTIVES
   constraints with weights and residuals        report: CONSTRAINTS (weight, max
                                                 violation, max |g|, margins)

@@ -10,10 +10,14 @@ class SpringDamper(BaseContact):
     Linear (Kelvin-Voigt) spring-damper contact with smoothed Coulomb
     friction -- the law the legacy yaml-based ContactPoints used.
 
-    Normal force (linear in depth):
+    Normal force (linear in depth)::
+
         f_n = k_eff * x_+ * (1 + b * xdot) + grad_bias * x
-    Friction (single-coefficient smoothed Coulomb):
+
+    Friction (single-coefficient smoothed Coulomb)::
+
         F_f = -mu * f_n * vt / sqrt(|vt|^2 + v_reg^2)
+
     The grad_bias * x term is a small linear-in-raw-depth bias (legacy
     "point towards ground" term) that keeps a nonzero force gradient even
     where the smoothed x_+ has flattened out away from contact.

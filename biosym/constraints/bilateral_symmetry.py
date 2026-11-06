@@ -183,11 +183,11 @@ def confun(states_list, globals_dict, info):
     """
     Evaluate the constraint function.
 
-    param states_list: States for every node.
-    param globals_dict: Global variables (unused: the mirror is a function of
+    :param states_list: States for every node.
+    :param globals_dict: Global variables (unused: the mirror is a function of
         pose alone, with no dur or speed dependence).
-    param info: Information about the constraint.
-    return: left minus right for every pair at every requested node, zero when
+    :param info: Information about the constraint.
+    :return: left minus right for every pair at every requested node, zero when
         the pose is bilaterally symmetric.
     """
     rows = []

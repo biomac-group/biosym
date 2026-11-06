@@ -199,12 +199,12 @@ def confun(states_list, globals_dict, model, settings, info):
     """
     Evaluate the constraint function.
 
-    param states_list: States for every node.
-    param globals_dict: Global variables (unused: height depends on pose alone).
-    param model: biosym model object.
-    param settings: Settings for the constraint.
-    param info: Information about the constraint.
-    return: The margin, non-negative when the requirement is met.
+    :param states_list: States for every node.
+    :param globals_dict: Global variables (unused: height depends on pose alone).
+    :param model: biosym model object.
+    :param settings: Settings for the constraint.
+    :param info: Information about the constraint.
+    :return: The margin, non-negative when the requirement is met.
     """
     return _margin(states_list, model, settings, info)
 

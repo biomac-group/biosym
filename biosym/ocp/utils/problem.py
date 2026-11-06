@@ -24,11 +24,7 @@ class CyIpoptProblem:
     ----------
     model : BiosymModel
         The biomechanical model being optimized.
-    objective : ObjectiveFunction
-        Objective function manager for the optimization problem.
-    constraints : Constraints
-        Constraint manager for the optimization problem.
-    template : StatesDict
+    template : States
         Template for state variable structure and dimensions.
     lower_bound : jnp.ndarray
         Lower bounds for optimization variables.

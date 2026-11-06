@@ -35,12 +35,12 @@ against `tests/models/rajogopal2016.osim` (Rajagopal et al. 2016, 22 bodies,
   YAML `additional_parameters.ground_contact` mechanism -- see
   `biosym_projects/3d_simulations/models/rajogopal2016_drop.yaml` for an
   example).
-- **Actuators**: `CoordinateActuator`, `TorqueActuator`. `optimal_force` is now
-  read and applied as a control-to-generalized-force scale (previously
-  ignored entirely); `min_control`/`max_control` fall back to a nominal +/-1
+- **Actuators**: `CoordinateActuator`, `TorqueActuator`. `optimal_force` is
+  read and kept as the control-to-generalized-force scale (the actuator state is the control, bounded by
+  `min_control`/`max_control`; the generalized force is control times `optimal_force`); `min_control`/`max_control` fall back to a nominal +/-1
   activation range when the source leaves them at OpenSim's own +/-infinity
   default (common, since many models rely on external tooling to set actual
-  bounds). See `actuator_parser._scaled_control_bounds`.
+  bounds). See `actuator_parser._control_bounds`.
 - **Muscles**: `Millard2012EquilibriumMuscle`. Requires
   `BiosymModel(..., fit_muscle_paths=True)` (or
   `OsimParser(..., fit_muscle_paths=True)`) -- opt-in because fitting is

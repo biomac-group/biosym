@@ -236,7 +236,7 @@ def confun(states_list, globals_dict, model, settings, info):
     side and (max - h)/L_ref for the upper side, per node ("node") or for the
     mean over nodes ("mean"). Rows: all lower margins, then all upper.
 
-    param globals_dict: unused, height depends on pose alone.
+    :param globals_dict: unused, height depends on pose alone.
     """
     h = hip_heights(states_list, model, settings, info)
     if info["mode"] == "mean":

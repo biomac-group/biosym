@@ -4,6 +4,9 @@ or one file per group with plot_format="png"/"svg".
 
 Groups
 ------
+
+.. code-block:: text
+
   summary       one page: key numbers, objective terms, constraint margins,
                 actuator use, what limits the solution
   kinematics    coordinates (static: posture against the joint ranges)

@@ -8,6 +8,9 @@ result goes straight into JSON.
 
 Adding a metric
 ---------------
+
+.. code-block:: python
+
     from biosym.results import register_metric
 
     @register_metric("pelvis_drop")
@@ -30,6 +33,9 @@ union of what its own side and its partner did in the window.
 
 Groups and what they need
 -------------------------
+
+.. code-block:: text
+
   solver       always available (final IPOPT infeasibilities need logging)
   objectives   always available
   constraints  always available

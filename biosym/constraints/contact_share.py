@@ -342,14 +342,14 @@ def confun(states_list, globals_dict, model, force_fn, settings, info, depth_fn=
     """
     Evaluate the constraint function.
 
-    param states_list: States for every node.
-    param globals_dict: Global variables (unused: contact force depends on
+    :param states_list: States for every node.
+    :param globals_dict: Global variables (unused: contact force depends on
         pose and velocity alone, not on duration or speed).
-    param model: biosym model object.
-    param force_fn: The contact model's per-contribution forces (force_fn).
-    param settings: Settings for the constraint.
-    param info: Information about the constraint.
-    return: The constraint residual, zero when the requirement is met.
+    :param model: biosym model object.
+    :param force_fn: The contact model's per-contribution forces (force_fn).
+    :param settings: Settings for the constraint.
+    :param info: Information about the constraint.
+    :return: The constraint residual, zero when the requirement is met.
     """
     return _margin(states_list, model, force_fn, settings, info, depth_fn)
 

@@ -306,7 +306,7 @@ def confun(states_list, globals_dict, model, pos_fn, settings, info):
     Margins, non-negative when met. Rows: side (lower, upper), then pair,
     then node ("node" mode) -- matching the Jacobian's row order.
 
-    param globals_dict: unused, spacing depends on pose alone.
+    :param globals_dict: unused, spacing depends on pose alone.
     """
     d = spacings(states_list, model, pos_fn, settings, info)    # (n, npairs)
     d = d.T                                                      # (npairs, n)

@@ -292,7 +292,7 @@ def confun(states_list, globals_dict, model, force_fn, kin_fn, settings, info):
     Rows: node-major (node * n_contacts + contact) in "node" mode, one per
     contact in "mean" mode.
 
-    param globals_dict: unused, load and slip depend on the state alone.
+    :param globals_dict: unused, load and slip depend on the state alone.
     """
     S = slip_measure(states_list, model, force_fn, kin_fn, info)
     if info["mode"] == "mean":

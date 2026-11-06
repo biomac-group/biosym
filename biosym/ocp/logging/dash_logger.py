@@ -28,7 +28,7 @@ def create_dashboard_app(iteration_logger=None, port: int = 8050):
     
     Parameters
     ----------
-    iteration_logger : IterationLogger, optional
+    iteration_logger : biosym.ocp.logging.iteration_logger.IterationLogger, optional
         The logger containing iteration data
     port : int, optional
         Port to run the Dash server on (default: 8050)
@@ -310,7 +310,7 @@ def visualize_convergence(iteration_logger, port: int = 8050, debug: bool = Fals
     
     Parameters
     ----------
-    iteration_logger : IterationLogger
+    iteration_logger : biosym.ocp.logging.iteration_logger.IterationLogger
         The logger containing iteration data
     port : int, optional
         Port to run the server on (default: 8050)

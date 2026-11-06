@@ -1,7 +1,7 @@
 """
 Comparison with experimental data (inverse-kinematics angles and ground
 reaction forces) -- the capability of the former biosym reporting.py,
-generalised.
+generalised. For example::
 
     save_results(ocp, sol, path, tracking=True)            # files from the setup
     save_results(ocp, sol, path, tracking=dict(
@@ -10,10 +10,12 @@ generalised.
     ))
 
 Sources, as in the old reporting.py:
-  * `IK_file` under collocation.settings, `grf_file` (and `trc_file`) in the
-    first objective args that name them -- or given explicitly here;
-  * several trials solved together: `trials=[dict(ik_file=, grf_file=,
-    n_frames=), ...]` (the solution holds the trials' nodes back to back).
+
+* `IK_file` under collocation.settings, `grf_file` (and `trc_file`) in the
+  first objective args that name them -- or given explicitly here;
+* several trials solved together: `trials=[dict(ik_file=, grf_file=,
+  n_frames=), ...]` (the solution holds the trials' nodes back to back).
+
 Relative paths resolve against the setup file's folder first, then the
 repository's example_data/ folder.
 
