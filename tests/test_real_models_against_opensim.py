@@ -110,7 +110,13 @@ def real_model(request):
     if not os.path.exists(path):
         pytest.skip(f"{name} model not available at {path}")
     # Muscle paths are irrelevant to kinematics and cost ~9 s to fit.
-    model = model_module.BiosymModel(path, compile_eom=False, fit_muscle_paths=False)
+    # These tests compare with OpenSim to 1e-6 m, so the splines use the "anchored" fit (up to degree 7, exact at the default
+    # pose). The default "toolbox" fit (degree-4 polyfit as in the BioMAC-Sim-Toolbox) is 0.9 mm off by construction.
+    from biosym.model.parsers import osim_parser
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(osim_parser.OsimParser, "configure_from_cfg",
+                      classmethod(lambda cls, cfg: setattr(cls, "transform_fit", "anchored")))
+        model = model_module.BiosymModel(path, compile_eom=False, fit_muscle_paths=False)
     return name, model, path
 
 
