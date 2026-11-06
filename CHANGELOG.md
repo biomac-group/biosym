@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+* `CoordinateActuator.forward` and `TorqueActuator.forward` indexed the generalized-force vector with the position of the joint in `model.dicts["joints"]` (every flat joint, with the locked, welded and driven ones) instead of the coordinate index. On the SIPP runmad model the right arm actuators therefore acted on the coordinates four places further on (`arm_flex_r_act` on `pro_sup_r`, `arm_add_r_act` on `arm_flex_l`, ...), the left arm actuators wrote outside the vector and acted on nothing, and five arm coordinates had no actuator. The force now lands on the coordinate the actuator names (`tests/test_coordinate_actuator_index.py`); a joint without coordinate is an error for a `CoordinateActuator` and carries no torque for a `TorqueActuator`.
+
 * Models with zero gravity (`<gravity>0 0 0</gravity>`) gave NaN dynamics residuals: the residual normaliser (`bodymass * |g|`) in `dynamics` and `Model.reference_body_weight()` was zero. Both fall back to standard gravity as a scale when the model has none.
 
 * Joint torques were applied to the wrong coordinates on models with driven or locked joints (``model.tau.combined_idx`` was built over every flat joint, including the coupled knee axes and the wrists, but used to index the vector of degrees of freedom). On the SIPP model this left ``ankle_angle_r``, ``subtalar_angle_r``, ``mtp_angle_l``, ``lumbar_extension`` and ``pro_sup_l`` without any muscle or passive torque, and silently dropped the last tau entries. The indices now count over the DOF joints only; the model cache filename carries a schema version so models cached before the fix are rebuilt.

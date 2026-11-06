@@ -137,7 +137,8 @@ class TorqueActuator(BaseActuator):
 
         states_prev/h: unused, see CoordinateActuator.forward.
         """
-        joint_names = [j["name"] for j in model.dicts["joints"]]
+        # Index in the coordinate (DOF) vector; chain joints without a coordinate (welded, locked or driven) carry no torque.
+        joint_names = [str(c).removeprefix("q_") for c in model.coordinates.names]
         n_dof = model.coordinates.n
         commanded = states.actuator_model * self.optimal_force  # one value per actuator, in _defs order
 
@@ -146,6 +147,8 @@ class TorqueActuator(BaseActuator):
             for a_idx, chain in enumerate(self._chains):
                 M = commanded[a_idx]
                 for jname in chain:
+                    if jname not in joint_names:
+                        continue
                     j = joint_names.index(jname)
                     out = out.at[j].add(-M)   # -M: reverse of default joint law
             return out
@@ -155,6 +158,8 @@ class TorqueActuator(BaseActuator):
             for a_idx, chain in enumerate(self._chains):
                 M = commanded[:, a_idx]
                 for jname in chain:
+                    if jname not in joint_names:
+                        continue
                     j = joint_names.index(jname)
                     out = out.at[:, j].add(-M)
             return out
