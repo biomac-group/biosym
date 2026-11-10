@@ -3,6 +3,7 @@ collocation:
   description: Track marker, joint-angle, and GRF data for a 2D half gait cycle
 
   settings:
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
     model: tests/models/gait2d_torque/gait2d_torque.yaml
     nnodes: 101
     discretization:

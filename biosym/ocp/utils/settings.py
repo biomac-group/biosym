@@ -92,12 +92,6 @@ def process_collocation_settings(model, settings):
                 raise ValueError(f"Missing required sub-key: {sub_key} in {key}")
 
     # Check nnodes is a positive integer
-    print(
-        "Collocation warning in process collocation settings: Bounds are not correctly handled"
-    )
-    if settings["settings"]["nnodes"] > 1:
-        pass
-
     settings["nnodes"] = settings["settings"]["nnodes"]
 
     # Nnodes handling
@@ -111,6 +105,8 @@ def process_collocation_settings(model, settings):
             raise ValueError("Discretization settings are required when nnodes > 1.")
 
         settings["discretization"] = settings["settings"]["discretization"]
+        # args are optional: mode "backward", vars "q", weight 1 and adaptive_h false are the defaults
+        settings["discretization"]["args"] = settings["discretization"].get("args") or {}
         required_keys = ["type"]
         for key in required_keys:
             if key not in settings["settings"]["discretization"]:
@@ -118,18 +114,18 @@ def process_collocation_settings(model, settings):
         # Allowed types:
         if settings["discretization"]["type"] not in ["euler", "rk4"]:
             raise ValueError(
-                f"Invalid discretization type: {settings["discretization"]["type"]}. Allowed types are 'euler', 'rk4'."
+                f"Invalid discretization type: {settings['discretization']['type']}. Allowed types are 'euler', 'rk4'."
             )
         if settings["discretization"]["type"] not in ["euler"]:
             raise NotImplementedError(
-                f"Discretization type {settings["discretization"]["type"]} is not implemented yet."
+                f"Discretization type {settings['discretization']['type']} is not implemented yet."
             )
 
         # Add the discretization to the constraints:
         settings["constraints"].append(
             {
                 "name": "discretization",
-                "weight": settings["settings"]["discretization"]["args"].get(
+                "weight": settings["discretization"]["args"].get(
                     "weight", 1
                 ),
                 "args": settings["settings"]["discretization"].get("args", {}),
@@ -138,14 +134,14 @@ def process_collocation_settings(model, settings):
         settings["constraints"].append(
             {
                 "name": "speed",
-                "weight": settings["settings"]["discretization"]["args"].get(
+                "weight": settings["discretization"]["args"].get(
                     "weight", 1
                 ),
                 "args": settings["settings"]["discretization"].get("args", {}),
             }
         )
 
-        if settings["discretization"]["args"]["adaptive_h"]:
+        if settings["discretization"]["args"].get("adaptive_h", False):
             settings["constraints"].append(
                 {
                     "name": "adaptive_h",
@@ -189,7 +185,7 @@ def process_collocation_settings(model, settings):
             raise ValueError(
                 "Speed and duration bounds must be a list of two values [min, max]."
             )
-        adaptive_h = settings["discretization"]["args"]["adaptive_h"]
+        adaptive_h = settings["discretization"]["args"].get("adaptive_h", False)
         nn_con = settings["nnodes_dur"] - 1
         h_min = jnp.zeros((nn_con,)) if adaptive_h else jnp.zeros((0,))
         h_max = jnp.ones((nn_con,)) * settings["bounds"]["dur"][1] if adaptive_h else jnp.zeros((0,))
@@ -359,4 +355,5 @@ def process_collocation_settings(model, settings):
                     (settings["nnodes_dur"], 1)
                 ),
             )
+
     return settings

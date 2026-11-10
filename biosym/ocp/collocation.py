@@ -164,15 +164,23 @@ class Collocation:
             Path to the YAML file containing collocation configuration
         **kwargs : dict
             Additional keyword arguments, including 'force_rebuild'
+
+        Notes
+        -----
+        ``settings.compile_eom`` defaults to False (RNEA dynamics, no symbolic Kane equations); set it to true for the
+        symbolic equations. ``settings.fit_muscle_paths`` is passed on unset (the path of a muscle that needs one and
+        has none is fitted on the first build and cached); ``true`` refits them, ``false`` skips the muscles that need a
+        fitted path (``BiosymModel.fit_muscle_paths`` fits them later).
         """
         with open(yaml_data) as file:
             self.settings = yaml.safe_load(file)["collocation"]
             if not kwargs.get("skip_model_loading", False):
+                model_file = self.settings.get("settings").get("model")
                 self.model = load_model(
-                    self.settings.get("settings").get("model"),
+                    model_file,
                     force_rebuild=kwargs.get("force_rebuild", False),
-                    compile_eom=self.settings.get("settings").get("compile_eom", True),
-                    fit_muscle_paths=self.settings.get("settings").get("fit_muscle_paths", False),
+                    compile_eom=self.settings.get("settings").get("compile_eom", False),
+                    fit_muscle_paths=self.settings.get("settings").get("fit_muscle_paths"),
                 )
         self.settings = process_collocation_settings(self.model, self.settings)
 

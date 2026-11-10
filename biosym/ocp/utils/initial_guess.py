@@ -155,7 +155,7 @@ def _make_initial_guess(model, settings, initial_guess):
                 initial_guess_states = states_ig
                 if globals_ig is not None:
                     if not hasattr(globals_ig, "h"):
-                        adaptive_h = settings["discretization"]["args"]["adaptive_h"]
+                        adaptive_h = settings["discretization"]["args"].get("adaptive_h", False)
                         h_init = jnp.ones((settings["nnodes_dur"] - 1,)) * globals_ig.dur / (settings["nnodes_dur"] - 1) if adaptive_h else jnp.zeros((0,))
                         initial_guess_globals = states.Globals(dur=globals_ig.dur, speed=globals_ig.speed, h=h_init)
                     else:
@@ -170,7 +170,7 @@ def _make_initial_guess(model, settings, initial_guess):
                 initial_guess_states = states_ig.resample(settings["nnodes_dur"])
                 if globals_ig is not None:
                     if not hasattr(globals_ig, "h"):
-                        adaptive_h = settings["discretization"]["args"]["adaptive_h"]
+                        adaptive_h = settings["discretization"]["args"].get("adaptive_h", False)
                         h_init = jnp.ones((settings["nnodes_dur"] - 1,)) * globals_ig.dur / (settings["nnodes_dur"] - 1) if adaptive_h else jnp.zeros((0,))
                         initial_guess_globals = states.Globals(dur=globals_ig.dur, speed=globals_ig.speed, h=h_init)
                     else:
@@ -211,7 +211,7 @@ def _make_initial_guess(model, settings, initial_guess):
                     speed_ = np.array([speed_, speed_])
                 speed_mean = jnp.mean(speed_)
 
-        adaptive_h = settings["discretization"]["args"]["adaptive_h"]
+        adaptive_h = settings["discretization"]["args"].get("adaptive_h", False)
         h_init = jnp.ones((settings["nnodes_dur"] - 1,)) * dur_mean / (settings["nnodes_dur"] - 1) if adaptive_h else jnp.zeros((0,))
 
         initial_guess_globals = states.Globals(

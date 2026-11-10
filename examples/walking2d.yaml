@@ -1,9 +1,11 @@
 collocation:
   name: walking2d_tracking
   description: >
-    100-node walking solution that tracks experimental joint angles, markers,
-    and ground reaction forces.
+    100-node half-cycle walking solution that tracks experimental joint angles, markers,
+    and ground reaction forces. The last node is the mirror image of the first, so
+    one half cycle describes the whole stride.
   settings:
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
     model: tests/models/gait2d_huntcrossley/gait2d_huntcrossley.yaml
     nnodes: 100
     discretization:
@@ -66,7 +68,7 @@ collocation:
     - name: dynamics
     - name: periodicity
       args:
-        symmetry: false
+        symmetry: true # half cycle: the last node is the right/left-swapped mirror of the first (no sign flips in the sagittal plane)
         exclude: [0] # Exclude pelvis_tx: it must accumulate forward progress
 
   initial_guess: # <-- We use the previous standing solution as initial guess

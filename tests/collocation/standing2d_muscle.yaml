@@ -2,6 +2,7 @@ collocation:
   name: standing2d_muscle
   description: Muscle-driven standing solution used to initialize walking
   settings:
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
     model: tests/models/gait2d/gait2d.yaml
     nnodes: 1
     discretization:
