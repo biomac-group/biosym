@@ -28,10 +28,14 @@ test:
   stage: testing
   <<: *python_base
   variables:
-    # The run aborted ("Fatal Python error: Aborted") while jax read a cached executable from its persistent
-    # compilation cache (test_contact_fusion.py). A fresh runner has nothing to gain from the cache.
+    # A fresh runner has nothing to gain from the persistent compilation cache.
     JAX_ENABLE_COMPILATION_CACHE: "false"
   script:
+    # DIAGNOSTIC for the abort in test_contact_fusion.py (XLA compile): show memory, and run with -s so that the
+    # C++ message printed before "Fatal Python error: Aborted" is not swallowed by pytest's output capture.
+    - free -m || true
+    - nproc
+    - uv run python -m pytest tests/test_contact_fusion.py -v -s -x
     - uv run poe test
 
 lint:
