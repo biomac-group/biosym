@@ -69,7 +69,8 @@ def test_nll_matches_reference(ref, prior):
     args = tuple(jnp.asarray(a) for a in (q, qd, gr, gl))
     f = sp.features_from_state(*args, knee)
     rows = sp.nll_per_node(f, prior["params"], prior["meta"])
-    np.testing.assert_allclose(np.asarray(rows), ref["nll_rows"], rtol=2e-4)
+    # atol: a row near zero (3e-4) differs by 6e-7 between ARM (macOS) and x86 (CI runner).
+    np.testing.assert_allclose(np.asarray(rows), ref["nll_rows"], rtol=2e-4, atol=1e-5)
     np.testing.assert_allclose(float(batch_nll(*args)), float(ref["nll_batch"]), rtol=2e-4)
 
 
