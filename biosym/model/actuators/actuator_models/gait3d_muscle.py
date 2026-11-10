@@ -42,6 +42,9 @@ class Gait3dMuscle(Millard2012):
     HILL_A = 0.25
     UMAX = 0.04               # tendon strain at one Fmax
     fast_torque_jacobian = False
+    # Its path is not the one `OsimParser` fits: the polynomial comes from the muscle data file, which `gait3d_muscle_data`
+    # makes by its own (toolbox-style) fit of the .osim when the file is missing or stale, and reuses otherwise.
+    requires_fitted_path = False
 
     def __init__(self, muscle_dicts, joint_names, data_file) -> None:
         data = np.load(data_file)

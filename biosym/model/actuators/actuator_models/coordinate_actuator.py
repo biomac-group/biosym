@@ -9,8 +9,10 @@ class CoordinateActuator(BaseActuator):
     CoordinateActuator and to MuJoCo's motor / the legacy "general" actuator:
     the commanded value is applied straight to the joint as a generalized torque.
 
-    Receives a list of parsed actuator dicts from the actuator parser, each like:
+    Receives a list of parsed actuator dicts from the actuator parser, each like::
+
         {"name": str, "joint": str, "min": float, "max": float, ...}
+
     -- source-agnostic, so the same class serves xml, mujoco, and osim inputs.
 
     forward() returns a joint-sized torque array with this actuator's commanded

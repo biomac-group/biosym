@@ -233,14 +233,14 @@ def objfun(states_list, globals_dict, model, pos_fn, settings, info):
     """
     Evaluate the objective function.
 
-    param states_list: States for every node.
-    param globals_dict: Global variables (unused: the measure is a function of
+    :param states_list: States for every node.
+    :param globals_dict: Global variables (unused: the measure is a function of
         pose alone).
-    param model: biosym model object.
-    param pos_fn: The contact model's lambdified per-contribution positions.
-    param settings: Settings for the objective function.
-    param info: Information about the objective function.
-    return: The evaluated value of the objective function.
+    :param model: biosym model object.
+    :param pos_fn: The contact model's lambdified per-contribution positions.
+    :param settings: Settings for the objective function.
+    :param info: Information about the objective function.
+    :return: The evaluated value of the objective function.
     """
     s = states_list.states if hasattr(states_list, "states") else states_list
     constants = model.default_constants

@@ -41,13 +41,11 @@ against `tests/models/rajogopal2016.osim` (Rajagopal et al. 2016, 22 bodies,
   activation range when the source leaves them at OpenSim's own +/-infinity
   default (common, since many models rely on external tooling to set actual
   bounds). See `actuator_parser._control_bounds`.
-- **Muscles**: `Millard2012EquilibriumMuscle`. Requires
-  `BiosymModel(..., fit_muscle_paths=True)` (or
-  `OsimParser(..., fit_muscle_paths=True)`) -- opt-in because fitting is
-  genuinely expensive (see `../../../performance_bottlenecks.md`). Without it,
-  Millard2012 muscles raise a clear error naming the fix; other muscle types
-  are silently skipped by `actuator_parser` (unregistered type), same as
-  before this work.
+- **Muscles**: `Millard2012EquilibriumMuscle`, `Thelen2003Muscle`, `DeGrooteFregly2016Muscle`. They require a fitted path
+  (`requires_fitted_path`). A muscle whose model holds no path is fitted automatically (`fit_muscle_paths=None`, the
+  default) and the fit is cached on disk; a path the model already contains is not fitted again. `fit_muscle_paths=False`
+  never fits (the muscles that need a path are skipped), `True` refits all of them. `BiosymModel.fit_muscle_paths()` fits
+  them after the model is defined. Fitting is expensive (see `../../../performance_bottlenecks.md`).
 
 ## Not supported
 

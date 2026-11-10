@@ -10,6 +10,7 @@ class TorqueActuator(BaseActuator):
     equivalent joint torques on the joints connecting bodyA and bodyB.
 
     Resolution (done once, at construction, from the flattened joints):
+
       - Find the joint chain from bodyB up to bodyA (bodyA must be an ancestor
         of bodyB in the body tree).
       - Every joint on that chain must be a hinge (else raise).
@@ -17,15 +18,18 @@ class TorqueActuator(BaseActuator):
         -M on parent, feeding -M gives +M on the parent side and -M on the child
         side; along a chain the intermediate bodies' contributions cancel, leaving
         net +M on bodyA and -M on bodyB -- matching the TorqueActuator's intent.
+
     Raises if the two bodies are not connected, if bodyA is not an ancestor of
     bodyB, or if any connecting joint is not a hinge.
 
     forward() returns a joint-sized torque array: -M placed at each
     connecting joint, summed across actuators, zero elsewhere.
 
-    Receives parsed actuator dicts like:
+    Receives parsed actuator dicts like::
+
         {"name": str, "bodyA": str, "bodyB": str, "axis": [x,y,z],
          "torque_is_global": bool, "min": float, "max": float}
+
     plus the flattened joints list (for chain resolution).
     """
 

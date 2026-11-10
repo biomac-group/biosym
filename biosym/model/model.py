@@ -160,7 +160,8 @@ class BiosymModel:
         definition_file: str,
         get_hash: bool = False,
         compile_eom: bool = False,
-        fit_muscle_paths: bool = False,
+        fit_muscle_paths: bool | None = None,
+        muscle_paths: dict | None = None,
     ) -> None:
         """Initialize a BiosymModel from a definition file.
 
@@ -171,15 +172,27 @@ class BiosymModel:
         get_hash : bool, optional
             If True, only compute model hash without full initialization, by default False
         compile_eom : bool, optional
-            If True, compile symbolic equations of motion and JAX functions, by default True
-        fit_muscle_paths : bool, optional
-            OSIM models only. If True, fit muscle-tendon-length-vs-joint-angle
-            polynomials for every OpenSim muscle (needed for Millard2012 muscles
-            to build with real, geometry-derived moment arms instead of being
-            skipped). This calls into the OpenSim API once per joint angle sample
-            per crossed coordinate per muscle, which is genuinely expensive for
-            models with wrapping surfaces (several minutes for ~80 muscles) - so
-            it defaults to False and must be opted into explicitly.
+            If True, compile symbolic equations of motion and JAX functions, by default False
+        fit_muscle_paths : bool or None, optional
+            OSIM models only. Fit muscle-tendon-length-vs-joint-angle
+            polynomials, which the OpenSim muscles (Millard2012, Thelen2003,
+            DeGroote2016) need to build with real, geometry-derived moment arms.
+            ``None`` (default): fit the path of a muscle whose muscle model
+            requires one and whose model definition holds none (neither given in
+            ``muscle_paths`` nor cached from an earlier fit); do not fit muscles
+            that need no path, nor those that already have one. Muscles of a
+            ``muscle_model: gait3d`` override are not fitted here: their path is
+            the polynomial in the gait3d muscle data file, which is itself made
+            by a fit of the .osim (`gait3d_muscle_data`) and cached. ``True``
+            refits every muscle that requires a path. ``False`` fits nothing, so
+            muscles needing a path are skipped; call `fit_muscle_paths` later.
+            The fit calls into the OpenSim API once per joint angle sample per
+            crossed coordinate per muscle, which is expensive for models with
+            wrapping surfaces (several minutes for ~90 muscles); fits are cached
+            on disk, and ``load_model`` caches the built model.
+        muscle_paths : dict or None, optional
+            Fits the model definition already contains, ``{muscle_name: fit}``
+            (the ``muscle_paths`` attribute of a built model).
 
         Raises
         ------
@@ -190,6 +203,7 @@ class BiosymModel:
         """
         definition_file = os.path.abspath(os.path.expanduser(definition_file))
         self.compile_eom = compile_eom
+        self.muscle_paths = {}
         self.definition_file_yaml = None
         self.cfg = None
         cfg = None
@@ -228,9 +242,11 @@ class BiosymModel:
 
         # Parsing the OpenSim models
         elif definition_file.endswith(".osim"):
-            parser = osim_parser.OsimParser(definition_file, fit_muscle_paths=fit_muscle_paths)
+            parser = osim_parser.OsimParser(
+                definition_file, fit_muscle_paths=False if get_hash else fit_muscle_paths, muscle_paths=muscle_paths)
             # Translate OpenSim to Biosym standard
             self._translate_osim_to_biosym(parser)
+            self.muscle_paths = parser.muscle_paths
 
         else:
             raise ValueError("Model definition file must be in .xml, .osim, or .yaml format.")
@@ -329,6 +345,61 @@ class BiosymModel:
 
         # self._create_FK(parser)
         # self._create_IMU(parser) ....
+
+    def fit_muscle_paths(self, muscles: list[str] | None = None, force: bool = False) -> list[str]:
+        """Fit muscle paths after the model is defined and rebuild the model with them, in place.
+
+        Only muscles whose muscle model requires a fitted path are touched
+        (``requires_fitted_path``); a muscle of a ``muscle_model: gait3d``
+        override is not, its path is in the gait3d muscle data file. The fits
+        are cached on disk, so the next ``BiosymModel``/``load_model`` of the
+        same file finds them. The model is re-initialised with the fits, which
+        recomputes constants, states, bounds and the run functions (the
+        ``model.run`` entries are new objects afterwards).
+
+        Parameters
+        ----------
+        muscles : list of str, optional
+            Names of the muscles to fit. Default: every muscle that needs a path
+            and has none.
+        force : bool, optional
+            Refit muscles that already have a path. By default they are kept.
+
+        Returns
+        -------
+            Names of the muscles whose path was fitted.
+        """
+        from biosym.model.actuators.actuator_parser import muscle_needs_fitted_path, muscle_path_fit_needed
+        from biosym.model.parsers import osim_parser as _osim_parser
+
+        if self.osim_file is None:
+            raise ValueError("fit_muscle_paths needs a model that is backed by an OpenSim (.osim) file.")
+        actuator_parser.configure_from_cfg(self.cfg, self.definition_file_yaml)    # the muscle model is module level
+        parser = _osim_parser.OsimParser(self.osim_file, fit_muscle_paths=False, muscle_paths=self.muscle_paths)
+        muscle_forces = {f["name"]: f for f in parser.data["forces"] if f.get("type") and f.get("name")}
+        if muscles is not None:
+            unknown = [m for m in muscles if m not in muscle_forces]
+            if unknown:
+                raise ValueError(f"fit_muscle_paths: unknown muscles {unknown}.")
+        names = list(muscle_forces) if muscles is None else list(muscles)
+        todo = []
+        for name in names:
+            f = muscle_forces[name]
+            requires = muscle_needs_fitted_path(f["type"])
+            if force:
+                f["parameters"].pop("_fitted_path", None)
+            if muscle_path_fit_needed(requires, f):
+                todo.append(name)
+        if not todo:
+            return []
+        fits = parser._fit_muscle_paths(only=set(todo))
+        parser.muscle_paths = {**self.muscle_paths, **fits}
+        parser._write_path_cache({n: parser.muscle_paths[n] for n in todo if n in parser.muscle_paths})
+        args = self.definition_file_yaml or self.osim_file
+        compile_eom = self.compile_eom
+        self.__dict__.clear()
+        self.__init__(args, compile_eom=compile_eom, fit_muscle_paths=False, muscle_paths=parser.muscle_paths)
+        return todo
 
     def _translate_osim_to_biosym(self, parser):
         """Translates raw OpenSim parser output into the Biosym architecture."""
@@ -1379,20 +1450,20 @@ class BiosymModel:
                   f"{len(applied)} joint(s) that had none: {sorted(applied)}")
 
     def _apply_actuator_scale_overrides(self, scale_cfg: dict) -> None:
-        """Rescale CoordinateActuator torque bounds per joint, from a YAML
+        """Set the gain and the control bounds of CoordinateActuators per joint, from a YAML
         `additional_parameters.actuators.scale` mapping, e.g.::
 
             scale:
-              default: 10          # a=1 -> 10 Nm for every joint not listed below
-              arm_flex_r: {scale: 10, max_activation: 5}   # a in [-5, 5] -> up to 50 Nm
+              default: 10          # u = 1 -> 10 Nm for every joint not listed below
+              arm_flex_r: {scale: 10, max_activation: 5}   # u in [-5, 5] -> up to 50 Nm
               arm_flex_l: {scale: 10, max_activation: 5}
 
         Each entry is either a bare number (scale, with max_activation=1) or a
-        {"scale": ..., "max_activation": ...} dict; the resulting torque bound is
-        +/- scale * max_activation. A "default" entry applies to every actuated
+        {"scale": ..., "max_activation": ...} dict. The state of the actuator is the
+        control u in +/- max_activation and its generalized force is scale * u
+        (``optimal_force``, as in OpenSim). A "default" entry applies to every actuated
         joint not otherwise listed; joints with neither an explicit entry nor a
-        "default" keep whatever bounds they already had (e.g. from optimal_force,
-        see actuator_parser._scaled_control_bounds).
+        "default" keep what the model file gave (see actuator_parser._control_bounds).
         """
         def _resolve(entry):
             if isinstance(entry, dict):
@@ -1410,13 +1481,16 @@ class BiosymModel:
             joint_names = [d["joint"] for d in actuator._defs]
             new_min = list(actuator.bounds["states"]["min"])
             new_max = list(actuator.bounds["states"]["max"])
+            gain = list(actuator.optimal_force)
             for idx, jn in enumerate(joint_names):
                 entry = scale_cfg.get(jn, default_entry)
                 if entry is None:
                     continue
                 scale, max_act = _resolve(entry)
-                new_min[idx] = -scale * max_act
-                new_max[idx] = scale * max_act
+                gain[idx] = scale
+                new_min[idx] = -max_act
+                new_max[idx] = max_act
+            actuator.optimal_force = jnp.array(gain)
             actuator.bounds["states"]["min"] = jnp.array(new_min)
             actuator.bounds["states"]["max"] = jnp.array(new_max)
 
@@ -1486,8 +1560,6 @@ class BiosymModel:
         # only forward simulation via ABA is withheld, and the RNEA-backed
         # mass_matrix/forcing pair covers those models instead.
         if self.driven_joint_names:
-            print("ABA not registered: model has kinematically driven joints "
-                  f"{self.driven_joint_names}. Use the RNEA backend for forward simulation.")
             return
 
         aba_fun = aba.get_aba_biosym(self)
@@ -1869,7 +1941,7 @@ def load_model(
     model_file: str,
     force_rebuild: bool = False,
     compile_eom: bool = True,
-    fit_muscle_paths: bool = False,
+    fit_muscle_paths: bool | None = None,
 ) -> "BiosymModel":
     """Load a model from a file with caching support.
 
@@ -1881,14 +1953,16 @@ def load_model(
         If True, rebuild model even if cached version exists, by default False
     compile_eom : bool, optional
         If True, compile symbolic equations of motion and JAX functions, by default True
-    fit_muscle_paths : bool, optional
-        OSIM models only. If True, fit muscle-tendon-length-vs-joint-angle
-        polynomials for every OpenSim muscle (see BiosymModel.__init__ -- this
-        is genuinely expensive, several minutes for a model with ~80 muscles).
-        The whole built model (including the fitted polynomials) is
-        cloudpickled to the cache below, so that cost is only ever paid once
-        per model file; subsequent load_model calls with the same flags load
-        the already-fitted model straight from the cache. By default False.
+    fit_muscle_paths : bool or None, optional
+        OSIM models only. ``None`` (default) fits the path of every muscle that
+        needs one and has none yet, when the model is not in the cache yet (see
+        BiosymModel.__init__ -- this is expensive, several minutes for a model
+        with ~90 muscles; the fits are cached too); ``True`` refits every muscle
+        that needs a path; ``False`` fits none and skips the muscles that need
+        a path (``BiosymModel.fit_muscle_paths`` fits them afterwards). The whole built model (including
+        the fitted polynomials) is cloudpickled to the cache below, so that
+        cost is only ever paid once per model file; subsequent load_model calls
+        with the same flags load the already-fitted model from the cache.
 
     Returns
     -------
@@ -1920,7 +1994,8 @@ def load_model(
     os.makedirs(cache_dir, exist_ok=True)
     precision_tag = "x64" if bool(jax.config.read("jax_enable_x64")) else "x32"
     eom_tag = "eom" if compile_eom else "noeom"
-    muscle_tag = "musclefit" if fit_muscle_paths else "nomusclefit"
+    muscle_tag = {None: "musclefitauto", True: "musclefit", False: "nomusclefit"}[
+        None if fit_muscle_paths is None else bool(fit_muscle_paths)]
     cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}_v{_MODEL_CACHE_VERSION}.cpkl")
 
     if not force_rebuild and os.path.exists(cache_path):

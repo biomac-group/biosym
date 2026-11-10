@@ -58,6 +58,15 @@ class Constraint(BaseConstraint):
         Possible for an implicit contact model with the instantaneous contact velocity on the RNEA backend, when
         every node is a dynamics node (a periodic problem, or a single node): the law is then evaluated from the
         kinematics RNEA computes for the dynamics, sharing one pass over the bodies.
+
+        Note
+        ----
+        The periodicity condition is not physical. With the instantaneous velocity the law at a node depends only on that
+        node's ``q`` and ``qd``. The condition stands in for "node 0 has a dynamics call", because the law rows are
+        returned by the same call as the dynamics residual, and that residual needs a predecessor node for ``qdd``.
+        A non-periodic problem has no such call at node 0, so it keeps the contact model's own constraints.
+        Kept as is because it is efficient and correct. A fix would add a law-only evaluation at node 0 (``qdd = 0``,
+        torque part discarded) with its rows and Jacobian block, and drop the periodicity condition.
         """
         gc = getattr(self.model, "gc_model", None)
         fused = (

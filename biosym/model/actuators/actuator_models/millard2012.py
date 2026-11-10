@@ -105,10 +105,14 @@ class Millard2012(Hill2d):
       tendon force/length, absent from Hill2d.
     - Muscle-tendon length vs. joint angle is a per-crossed-coordinate
       polynomial fit to real OpenSim path geometry (`OsimParser._fit_muscle_paths`,
-      opt-in via `fit_muscle_paths=True`), not a hand-specified constant moment
+      run automatically for a muscle whose model has no path yet, or by `BiosymModel.fit_muscle_paths`), not a hand-specified constant moment
       arm -- so the "moment arm" is the polynomial's analytic derivative,
       evaluated at the current joint angles, rather than a fixed matrix.
     """
+
+    # The muscle path comes from `OsimParser._fit_muscle_paths` (a ``_fitted_path`` in every muscle dict). The model
+    # builds only fits what a class with this flag set needs (see `actuator_parser.muscle_path_fit_needed`).
+    requires_fitted_path = True
 
     def __init__(self, muscle_dicts, joint_names) -> None:
         # Intentionally does NOT call Hill2d.__init__: the OSIM muscle dict
@@ -122,8 +126,8 @@ class Millard2012(Hill2d):
             if "_fitted_path" not in m["parameters"]:
                 raise ValueError(
                     f"Millard2012 muscle '{m['name']}' has no fitted path data. "
-                    "Build the model with BiosymModel(..., fit_muscle_paths=True) "
-                    "(or OsimParser(..., fit_muscle_paths=True)) so muscle-tendon "
+                    "Build the model with BiosymModel(..., fit_muscle_paths=None or True) "
+                    "(not False) so muscle-tendon "
                     "lengths can be derived from real OpenSim geometry."
                 )
 

@@ -33,18 +33,25 @@ from biosym.model.actuators.actuator_models import *
 from biosym.model.actuators.multi_actuator import MultiActuator
 
 
-def _scaled_control_bounds(p, default_bound=1.0):
-    """Read OpenSim's `optimal_force` (generalized_force = control * optimal_force)
-    and control bounds, returning the resulting (min, max) generalized-force bounds.
+def _control_bounds(p, default_bound=1.0):
+    """Read OpenSim's control bounds and `optimal_force` of a coordinate or torque actuator.
+
+    The state of such an actuator is its control ``u`` and the generalized force is ``u * optimal_force``
+    (as in OpenSim and in the BioMAC toolbox, where ``u`` is bounded to +/-5 and ``optimal_force`` is 10 for the arms:
+    torque = 10 u, at most 50 Nm). The bounds returned are therefore those of the control, and ``optimal_force`` is
+    returned next to them and not folded into the bounds.
 
     OSIM CoordinateActuator/TorqueActuator elements very often leave
     min_control/max_control at OpenSim's own default of +/-infinity (relying on
     optimal_force alone as the "gain", with actual bounds left to whichever tool
     solves the problem) -- infinite bounds are useless for biosym's direct
     collocation, so a non-finite control bound falls back to a nominal
-    +/-`default_bound` activation range, matching the "a=1 -> tau=optimal_force"
-    convention used elsewhere in biosym (e.g. MuJoCo's gear/ctrlrange, read in
-    `_read_xml_coordinate` below).
+    +/-`default_bound` control range ("u = 1 gives optimal_force").
+
+    Returns
+    -------
+    tuple
+        ``(min control, max control, optimal_force)``.
     """
     scale = float(p.get("optimal_force", 1.0))
     min_c = float(p.get("min_control", -default_bound))
@@ -53,7 +60,7 @@ def _scaled_control_bounds(p, default_bound=1.0):
         min_c = -default_bound
     if not math.isfinite(max_c):
         max_c = default_bound
-    return min_c * scale, max_c * scale
+    return min_c, max_c, scale
 
 
 # ----------------------------------------------------------------------
@@ -77,17 +84,18 @@ def _canonical(type_name):
 # ----------------------------------------------------------------------
 def _read_osim_coordinate(force):
     p = force.get("parameters", {})
-    min_, max_ = _scaled_control_bounds(p)
+    min_, max_, optimal_force = _control_bounds(p)
     return {
         "name": force.get("name"),
         "joint": p.get("coordinate"),
         "min": min_,
         "max": max_,
+        "optimal_force": optimal_force,
     }
 
 def _read_osim_torque(force):
     p = force.get("parameters", {})
-    min_, max_ = _scaled_control_bounds(p)
+    min_, max_, optimal_force = _control_bounds(p)
     return {
         "name": force.get("name"),
         "bodyA": p.get("bodyA"),
@@ -96,6 +104,7 @@ def _read_osim_torque(force):
         "torque_is_global": str(p.get("torque_is_global", "false")).lower() == "true",
         "min": min_,
         "max": max_,
+        "optimal_force": optimal_force,
     }
 
 def _read_osim_muscle(force):
@@ -103,19 +112,83 @@ def _read_osim_muscle(force):
     # the full nested "parameters", including "_fitted_path" -- see
     # Millard2012.__init__), so this reader is a passthrough, same idea as
     # hill_2d's XML reader passing raw <muscle> elements straight through.
-    # Returning None (rather than raising) lets _parse_osim skip this muscle
-    # with a clear message when the (expensive, opt-in) path fit hasn't been
-    # run -- same graceful-skip behavior as an unregistered/unbuildable type,
-    # so loading a model without `fit_muscle_paths=True` still works (just
-    # without muscle actuation), matching prior behavior for these forces.
-    # a `muscle_model: gait3d` override takes the paths from its own data, so it needs no fit, but only for the Thelen
-    # entries it overrides: Millard muscles still need the fitted path
-    own_paths = _MUSCLE_MODEL["name"] == "gait3d" and _canonical(force.get("type")) == "Thelen2003Muscle"
-    if "_fitted_path" not in force.get("parameters", {}) and not own_paths:
-        print(f"actuator_parser: skipping muscle '{force.get('name')}' -- no fitted "
-              f"path data (build with BiosymModel(..., fit_muscle_paths=True) to include it).")
+    # A muscle that needs a path and has none (fit_muscle_paths=False, or a muscle not fitted yet) is skipped with a
+    # printed message (returning None), the same graceful skip as an unregistered/unbuildable type;
+    # `BiosymModel.fit_muscle_paths` fits it afterwards.
+    if "_fitted_path" not in force.get("parameters", {}) and muscle_needs_fitted_path(force.get("type")):
+        print(f"actuator_parser: skipping muscle '{force.get('name')}' -- no fitted path data "
+              f"(fit it with BiosymModel.fit_muscle_paths()).")
         return None
     return force
+
+
+def muscle_class(type_name):
+    """
+    Class that builds the OpenSim muscle of a force type, honouring the ``muscle_model`` override.
+
+    Parameters
+    ----------
+    type_name : str
+        OpenSim force type (XML tag).
+
+    Returns
+    -------
+        The muscle class, or None when the type is not a muscle of ``_OSIM_READERS``.
+    """
+    ctype = _canonical(type_name)
+    if ctype == "Millard2012EquilibriumMuscle":
+        return millard2012.Millard2012
+    if ctype == "DeGrooteFregly2016Muscle":
+        return degroote2016.DeGroote2016
+    if ctype == "Thelen2003Muscle":
+        return {"gait3d": gait3d_muscle.Gait3dMuscle, "degroote2016": degroote2016.DeGroote2016}.get(
+            _MUSCLE_MODEL["name"], thelen2003.Thelen2003)
+    return None
+
+
+def muscle_needs_fitted_path(type_name):
+    """
+    Tell whether the muscle model built for an OpenSim force type requires a fitted path.
+
+    Parameters
+    ----------
+    type_name : str
+        OpenSim force type (XML tag) of the force.
+
+    Returns
+    -------
+        The ``requires_fitted_path`` flag of the muscle class (`muscle_class`): True for Millard2012, Thelen2003 and
+        DeGroote2016, False for ``Gait3dMuscle`` (its path is in its own data file) and for every force that is no muscle.
+    """
+    cls = muscle_class(type_name)
+    return bool(getattr(cls, "requires_fitted_path", False))
+
+
+def muscle_path_fit_needed(requires, force, cached=None):
+    """
+    Decide whether the path of one muscle has to be fitted.
+
+    The rules: fit when the muscle model requires a path and the model definition holds none for it; do not fit when the
+    model does not require one, or when the path is already there (in the force dict, or in the cached fits).
+
+    Parameters
+    ----------
+    requires : bool
+        Whether the muscle model requires a fitted path (`muscle_needs_fitted_path`).
+    force : dict
+        Force dict of the muscle (``name``, ``parameters``); a ``_fitted_path`` in ``parameters`` is a path it contains.
+    cached : dict or None, optional
+        Cached fits by muscle name; a muscle in it needs no fit.
+
+    Returns
+    -------
+        True when the path has to be fitted.
+    """
+    if not requires:
+        return False
+    if "_fitted_path" in force.get("parameters", {}):
+        return False
+    return not (cached and force.get("name") in cached)
 
 # Which muscle model the OpenSim `Thelen2003Muscle`s of a model are built as. By default the muscle the OpenSim file gives
 # (`thelen2003.Thelen2003`, which warns that it is not suited for simulation). The model yaml overrides it with
@@ -126,7 +199,7 @@ _MUSCLE_MODEL = {"name": None, "data": None}
 
 
 def set_muscle_model(name=None, data=None):
-    """Select the muscle model for OpenSim `Thelen2003Muscle`s: None (default: Thelen), "gait3d" (with its data file) or
+    """Select the muscle model for OpenSim ``Thelen2003Muscle`` elements: None (default: Thelen), "gait3d" (with its data file) or
     "degroote2016"."""
     if name not in (None, "gait3d", "degroote2016"):
         raise ValueError(f"muscle_model must be 'gait3d', 'degroote2016' or absent, got {name!r}")
@@ -209,15 +282,15 @@ _OSIM_READERS = {
 # type, so the XML loop stays type-agnostic.
 # ----------------------------------------------------------------------
 def _read_xml_coordinate(el):
-    # MuJoCo <motor>/<general>: torque bounds are gear * ctrlrange when given.
+    # MuJoCo <motor>/<general>: the control is bounded by ctrlrange and the generalized force is gear * control. Without a
+    # ctrlrange, min/max are the bounds of the generalized force itself (gear 1).
     ctrlrange = el.get("ctrlrange")
     gear = float(el.get("gear", 1.0))
     if ctrlrange is not None:
-        lo, hi = (float(x) for x in ctrlrange.split())
-        cmin, cmax = lo * gear, hi * gear
+        cmin, cmax = (float(x) for x in ctrlrange.split())
     else:
-        cmin, cmax = float(el.get("min", -1e4)), float(el.get("max", 1e4))
-    return {"name": el.get("name"), "joint": el.get("joint"), "min": cmin, "max": cmax}
+        cmin, cmax, gear = float(el.get("min", -1e4)), float(el.get("max", 1e4)), 1.0
+    return {"name": el.get("name"), "joint": el.get("joint"), "min": cmin, "max": cmax, "optimal_force": gear}
 
 _XML_READERS = {
     "CoordinateActuator": (("motor", "general"), _read_xml_coordinate),
@@ -278,10 +351,16 @@ def get_from_osim(forces, joints, joint_names=None):
 # ----------------------------------------------------------------------
 # Readers (both type-agnostic loops over their registries)
 # ----------------------------------------------------------------------
+# Forces of an .osim that are not actuators because the contact parser builds them (contact.contact_parser).
+_NON_ACTUATOR_FORCES = ("HuntCrossleyForce", "SmoothSphereHalfSpaceForce")
+
+
 def _parse_osim(forces):
     groups = {}  # type -> list of reader outputs
     for force in forces:
         ctype = _canonical(force.get("type"))
+        if ctype in _NON_ACTUATOR_FORCES:
+            continue  # handled by another parser, nothing to report here
         if ctype not in _ACTUATOR_BUILDERS:
             print(f"actuator_parser: skipping force '{force.get('name')}' "
                   f"of type '{force.get('type')}' (not an actuator type we build).")

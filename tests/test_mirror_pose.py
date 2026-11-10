@@ -12,7 +12,7 @@ NEGATE = ["pelvis_rotation", "pelvis_obliquity", "pelvis_tz", "lumbar_bending", 
 
 @pytest.fixture(scope="module")
 def gait3d():
-    return BiosymModel("tests/models/gait3d_pelvis213.osim", compile_eom=False)
+    return BiosymModel("tests/models/gait3d_pelvis213.osim", compile_eom=False, fit_muscle_paths=False)
 
 
 def test_true_mirror_is_exact(gait3d):

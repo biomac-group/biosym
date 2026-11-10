@@ -150,9 +150,28 @@ class OsimParser(BaseParser):
         params = ((cfg or {}).get("model", {}).get("additional_parameters", {}) or {})
         cls.transform_fit = params.get("transform_fit") or "toolbox"
 
-    def __init__(self, model_file, verbose=False, fit_muscle_paths=False):
+    def __init__(self, model_file, verbose=False, fit_muscle_paths=None, muscle_paths=None):
+        """
+        Parse an OpenSim model file.
+
+        Parameters
+        ----------
+        model_file : str
+            Path of the ``.osim`` file.
+        verbose : bool, optional
+            Print a summary of the parsed model.
+        fit_muscle_paths : bool or None, optional
+            ``None`` (default): fit the path of every muscle whose muscle model requires one and that has none yet,
+            neither in ``muscle_paths`` nor in the on-disk cache of earlier fits (`muscle_path_fit_needed`); new fits
+            are cached. ``True`` refits every muscle that requires a path. ``False`` fits nothing and uses no cache, so
+            the muscles that need a path and have none are skipped by the actuator parser. Muscles whose model brings
+            its own path data (``Gait3dMuscle``) are never fitted here.
+        muscle_paths : dict or None, optional
+            Fits the model already contains, ``{muscle_name: fit}``, as `_fit_muscle_paths` returns them.
+        """
         super().__init__(model_file)
         self.fit_muscle_paths = fit_muscle_paths
+        self.muscle_paths = dict(muscle_paths or {})
 
         with open(model_file, "rb") as file:
             raw_bytes = file.read()
@@ -447,12 +466,31 @@ class OsimParser(BaseParser):
         # PASS 6: Fit muscle-tendon-length polynomials vs. joint angle
         # (using the OpenSim API, one coordinate at a time)
         # ---------------------------------------------------------
-        if self.fit_muscle_paths:
-            fitted = self._fit_muscle_paths()
-            forces_by_name = {f["name"]: f for f in self.data["forces"]}
-            for name, fit in fitted.items():
-                if name in forces_by_name:
-                    forces_by_name[name]["parameters"]["_fitted_path"] = fit
+        forces_by_name = {f["name"]: f for f in self.data["forces"]}
+        for name, fit in self.muscle_paths.items():              # paths the model definition already contains
+            if name in forces_by_name:
+                forces_by_name[name]["parameters"]["_fitted_path"] = fit
+        if self.fit_muscle_paths is not False:
+            from biosym.model.actuators.actuator_parser import muscle_needs_fitted_path, muscle_path_fit_needed
+
+            needing = [f for f in self.data["forces"] if muscle_needs_fitted_path(f.get("type"))]
+            cached = {} if self.fit_muscle_paths else self._read_path_cache()
+            for f in needing:
+                if f["name"] in cached and "_fitted_path" not in f["parameters"]:
+                    f["parameters"]["_fitted_path"] = cached[f["name"]]
+            if self.fit_muscle_paths:
+                todo = {f["name"] for f in needing}
+            else:
+                todo = {f["name"] for f in needing if muscle_path_fit_needed(True, f)}
+            if todo:
+                fitted = self._fit_muscle_paths(only=todo)
+                for name, fit in fitted.items():
+                    if name in forces_by_name:
+                        forces_by_name[name]["parameters"]["_fitted_path"] = fit
+                self._write_path_cache({f["name"]: f["parameters"]["_fitted_path"] for f in needing
+                                        if "_fitted_path" in f["parameters"]})
+        self.muscle_paths = {f["name"]: f["parameters"]["_fitted_path"] for f in self.data["forces"]
+                             if "_fitted_path" in f.get("parameters", {})}
 
         if verbose:
             print(f"Parsed {len(self.data['bodies'])} bodies, {len(self.data['joints'])} joints.")
@@ -1007,8 +1045,47 @@ class OsimParser(BaseParser):
             "end_slope": [float(d1[0]), float(d1[-1])],
         }
 
+    _PATH_CACHE_VERSION = 1
+
+    def _path_cache_file(self):
+        """File of the cached muscle-path fits of this model file (named by a hash of the file and the fit settings)."""
+        import hashlib
+        import json
+
+        settings = {"version": self._PATH_CACHE_VERSION, "fit": [self._FIT_DEGREE_BY_NCROSS, self._FIT_GRID_BY_NCROSS,
+                                                                 self._FIT_DEGREE_FALLBACK, self._FIT_GRID_FALLBACK]}
+        with open(self.model_file, "rb") as f:
+            hasher = hashlib.sha256(f.read())
+        hasher.update(json.dumps(settings, sort_keys=True, default=str).encode())
+        root = os.environ.get("BIOSYM_CACHE_DIR", os.path.expanduser("~/.biosym"))
+        return os.path.join(root, "muscle_paths", f"{hasher.hexdigest()[:24]}.json")
+
+    def _read_path_cache(self):
+        """Cached muscle-path fits ``{name: fit}`` of this model file; empty when there are none."""
+        import json
+
+        try:
+            with open(self._path_cache_file()) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _write_path_cache(self, fits):
+        """Store muscle-path fits ``{name: fit}`` for the next build of this model file (merged with those cached)."""
+        import json
+
+        path = self._path_cache_file()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            merged = {**self._read_path_cache(), **fits}
+            with open(path + ".tmp", "w") as f:
+                json.dump(merged, f, default=float)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            print(f"OsimParser: could not cache the muscle paths ({e}).")
+
     def _fit_muscle_paths(self, range_fraction: float = 1.0,
-                          moment_arm_weight: float = 0.0, path_fit: str = "full") -> dict:
+                          moment_arm_weight: float = 0.0, path_fit: str = "full", only=None) -> dict:
         """Fit muscle-tendon length vs. joint angle polynomials for every OpenSim muscle.
 
         For each muscle, `computeMomentArm` at the model's default pose says which
@@ -1076,6 +1153,9 @@ class OsimParser(BaseParser):
             degree 4, written in the coordinates themselves (``q0`` zero, ``L0`` the length with the crossed
             coordinates at zero). It needs far fewer terms; ``range_fraction`` and ``moment_arm_weight`` do not apply.
 
+        only : set of str or None
+            Names of the muscles to fit; ``None`` (default) fits every muscle of the model.
+
         Returns
         -------
         dict
@@ -1127,6 +1207,8 @@ class OsimParser(BaseParser):
             for mi in range(muscles.getSize()):
                 muscle = muscles.get(mi)
                 name = muscle.getName()
+                if only is not None and name not in only:
+                    continue
 
                 _reset_to_default()
                 L_default = float(muscle.getLength(state))
