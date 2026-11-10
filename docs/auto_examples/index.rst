@@ -265,7 +265,7 @@ Research projects built on biosym.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="This project repeats the gait analysis of Dorschky et al. (2019). It estimates 2D gait from IMU data with a muscle-driven model. First it solves standing, walking and running. Then it uses those solutions as the starting point to track the walking and running trials of each participant.">
+    <div class="sphx-glr-thumbcontainer" tooltip="This project repeats the gait analysis of Dorschky et al. (2019), Estimation of gait kinematics and kinetics from inertial sensor data using optimal control of musculoskeletal models, Journal of Biomechanics. It estimates 2D gait from IMU data with a muscle-driven model. First it solves standing, walking and running. Then it uses those solutions as the starting point to track the walking and running trials of each participant.">
 
 .. only:: html
 

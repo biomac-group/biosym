@@ -21,7 +21,7 @@
 Dorschky et al. 2019: IMU Tracking in 2D
 ========================================
 
-This project repeats the gait analysis of Dorschky et al. (2019). It estimates 2D gait from IMU data with a muscle-driven model. First it solves standing, walking and running. Then it uses those solutions as the starting point to track the walking and running trials of each participant.
+This project repeats the gait analysis of `Dorschky et al. (2019) <https://doi.org/10.1016/j.jbiomech.2019.07.022>`_, *Estimation of gait kinematics and kinetics from inertial sensor data using optimal control of musculoskeletal models*, Journal of Biomechanics. It estimates 2D gait from IMU data with a muscle-driven model. First it solves standing, walking and running. Then it uses those solutions as the starting point to track the walking and running trials of each participant.
 
 The project lives in the biosym-projects repository: `biosym-projects/dorschky2019 <https://github.com/biomac-group/biosym-projects/tree/main/dorschky2019>`_.
 
@@ -49,7 +49,7 @@ The README in the folder explains how to run it.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.001 seconds)
+   **Total running time of the script:** (0 minutes 0.000 seconds)
 
 
 .. _sphx_glr_download_auto_examples_projects_01_dorschky2019.py:

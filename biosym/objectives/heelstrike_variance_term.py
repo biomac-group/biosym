@@ -15,7 +15,11 @@ EPS_PENALTY = 1e-6    # smoothing of the penalty's positive part
 
 class Objective(BaseObjective):
     """
+    Allows only one heel strike per simulation, so that exactly one gait cycle is simulated.
+
     Heel-strike variance penalty of the BioMAC-Sim-Toolbox (``heelstrikeVariancePenalty.m``, weight 100 in running3D).
+    In a periodic problem the solver could fit two strides into the simulated time. The penalty makes that expensive:
+    every foot lands once, and the problem is a single gait cycle.
 
     For every contact sphere the horizontal positions at which it carries load over the periodic cycle are collected, the
     standard deviation of those positions, weighted by the force above ``force_threshold``, is taken, and

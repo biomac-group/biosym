@@ -132,6 +132,8 @@ Heelstrike Variance Term
 
 In a setup file: ``name: heelstrike_variance_term``.
 
+Based on `arXiv:2610.08506 <https://arxiv.org/abs/2610.08506>`_.
+
 .. autoclass:: biosym.objectives.heelstrike_variance_term.Objective
    :class-doc-from: both
    :no-members:
@@ -143,6 +145,8 @@ State Prior Term
 ----------------
 
 In a setup file: ``name: state_prior_term``.
+
+Based on `arXiv:2610.08506 <https://arxiv.org/abs/2610.08506>`_.
 
 .. autoclass:: biosym.objectives.state_prior_term.Objective
    :class-doc-from: both
@@ -167,6 +171,9 @@ Track Markers
 -------------
 
 In a setup file: ``name: track_markers``.
+
+Based on `Nitschke et al. (2023) <https://doi.org/10.7717/peerj.14852>`_, *Change the direction: 3D optimal control
+simulation by directly tracking marker and ground reaction force data*, PeerJ.
 
 .. autoclass:: biosym.objectives.track_markers.Objective
    :class-doc-from: both
