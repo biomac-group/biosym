@@ -1,0 +1,64 @@
+# Half-cycle running of the 3D musculoskeletal model at a prescribed speed, started from the standing solution of
+# simulations_3d/02_standing_3d.py. Paths are relative to the repository root (the examples change into it).
+collocation:
+  name: running_3d
+  description: >
+    Half cycle of running at a prescribed speed. Objective: log cost of transport of a smooth metabolic model, the
+    learned state prior, an arm effort and the heel-strike variance penalty. The last node is the mirror image of
+    the first, so one half cycle describes the whole stride.
+
+  settings:
+    model: docs/_models/sipp_runmad/sipp_runmad.yaml
+    nnodes: 50                  # nodes over the half cycle
+    discretization:
+      type: euler
+      args:
+        weight: 10              # scales the continuity and speed constraints
+    output:
+      file: examples/_results/running_3d_solution.pkl
+    # IPOPT settings
+    tol: 1e-3
+    acceptable_tol: 1e-3
+    acceptable_dual_inf_tol: 1e-3
+    dual_inf_tol: 1e-3
+    constr_viol_tol: 1e-4
+    max_iter: 10000
+
+  objectives:
+    - name: cot_term            # log of the metabolic cost of transport (smooth Bhargava model)
+      weight: 1
+    - name: state_prior_term    # negative log-likelihood of the pose and contact forces under the learned prior
+      weight: 1
+    - name: effort_term         # squared arm controls (torque = 10 * control), scaled with the speed
+      weight: 1
+      args:
+        select: torques
+        speedweighting: true
+    - name: heelstrike_variance_term   # penalises a foot sphere that lands at two places in one cycle
+      weight: 100
+
+  constraints:
+    - name: dynamics
+    - name: periodicity
+      args:
+        symmetry: true          # half cycle: the last node is the mirror image of the first
+        # Unpaired frontal and transverse coordinates change sign under the mirror; paired ones keep theirs.
+        mirror_negate: [pelvis_rotation, pelvis_obliquity, pelvis_tz, lumbar_bending, lumbar_rotation]
+        exclude: [3]            # state 3 is pelvis_tx (forward position); it advances over the half cycle, so it is not periodic
+
+  # Every node starts from the standing solution (simulations_3d/02_standing_3d.py).
+  initial_guess:
+    type: from_file
+    file: examples/_results/standing_3d_solution.pkl
+
+  bounds:
+    start_at_origin: true       # the first node starts at pelvis_tx = pelvis_tz = 0
+    dur: [0.2, 0.4]             # half-cycle duration in s; the example sets it for the speed (above 3 m/s: 0.2 to 0.4 s)
+    speed: 3.5                  # prescribed running speed, m/s
+    coordinate_ranges_unit: deg
+    coordinate_ranges:          # arm ranges for running
+      arm_flex_*: [-40, 40]
+      arm_add_*: [-40, 40]
+      arm_rot_*: [-40, 40]
+      elbow_flex_*: [0, 150]
+      pro_sup_*: [0, 150]

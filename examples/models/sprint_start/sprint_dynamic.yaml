@@ -1,0 +1,52 @@
+# Sprint start: 1.5 s from the static set position, solved by examples/advanced/03_sprint_start.py.
+# Paths are relative to the repository root.
+collocation:
+  name: sprint_start
+  description: >
+    Predictive simulation of a sprint start with the 3D muscle model and a Hunt-Crossley sphere at each wrist. Node 0
+    is exactly the set position of sprint_static.yaml (all states pinned in the example). The objective rewards the
+    forward speed and energy gain over the last 20 nodes (sprint objective of the example), a little less the learned state prior
+    (from the middle of the movement on) and a low effort in the arms and legs.
+
+  settings:
+    model: examples/models/sprint_start/sipp_runmad_wrist.yaml
+    nnodes: 100                 # 1.5 s
+    discretization:
+      type: euler
+      args:
+        weight: 10              # scales the continuity and speed constraints
+        coordinate: pelvis_tx
+    output:
+      file: examples/_results/sprint_start_solution.pkl
+    # IPOPT settings
+    tol: 1e-3
+    acceptable_tol: 1e-3
+    acceptable_dual_inf_tol: 1e-3
+    dual_inf_tol: 1e-3
+    constr_viol_tol: 1e-4
+    max_iter: 10000
+
+  # The sprint objective (forward speed and energy gain over the last 20 nodes) and the state prior from node 50 on are added in the
+  # example (sprint_tools.py), together with the exact pinning of node 0 to the static solution.
+  objectives:
+    - name: effort_term         # squared muscle activation (legs and trunk), weighted by muscle volume
+      weight: 0.01
+      args:
+        select: muscles
+    - name: effort_term         # squared arm controls (the torque is 10 times the control)
+      weight: 0.1
+      args:
+        select: torques
+
+  constraints:
+    - name: dynamics
+
+  # Every node starts from the set position (the replicated static solution is a feasible, stationary guess).
+  initial_guess:
+    type: from_file
+    file: examples/_results/sprint_static_solution.pkl
+
+  bounds:
+    dur: 1.5                    # fixed duration, s
+    speed: [0, 15]              # mean forward speed, m/s (free)
+    from_model: true
