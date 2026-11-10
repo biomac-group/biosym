@@ -27,6 +27,10 @@ workflow:
 test:
   stage: testing
   <<: *python_base
+  variables:
+    # The run aborted ("Fatal Python error: Aborted") while jax read a cached executable from its persistent
+    # compilation cache (test_contact_fusion.py). A fresh runner has nothing to gain from the cache.
+    JAX_ENABLE_COMPILATION_CACHE: "false"
   script:
     - uv run poe test
 
