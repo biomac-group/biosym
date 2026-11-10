@@ -1,28 +1,32 @@
 
 """
 Builds contact model(s) from:
-  - XML contact file (the yaml-referenced <ground_contact_model> format),
-    via get_from_xml(file_path)
-  - OpenSim parsed data (parser.data["contact_geometries"] + ["forces"]),
-    via get_from_osim(contact_geometries, forces).
+
+- XML contact file (the yaml-referenced <ground_contact_model> format),
+  via get_from_xml(file_path)
+- OpenSim parsed data (parser.data["contact_geometries"] + ["forces"]),
+  via get_from_osim(contact_geometries, forces).
 
 Both paths normalize into the same intermediate form -- a list of contact
 groups, each (force_law_name, pairs, params) -- then assemble BaseContact
 instances. One group -> the single instance; several -> a MultiContact wrapper,
 so model.py always sees one gc_model.
 
-Extension points are three tables near the top:
+Extension points are three tables near the top::
+
   _GEOMETRY_BUILDERS   : geometry type name      -> builder(geo_dict)
   _OSIM_FORCE_HANDLERS : OpenSim Force type name -> handler(force_dict, geo_objs) -> [groups]
   _FORCE_LAWS          : force-law name          -> constructor(pairs, params)
+
 Adding a geometry, an OpenSim contact-force type, or a force law is a single
 registration in the relevant table -- no control-flow edits.
 
-Defaults:
-  - geometry type missing (xml)      -> ContactPoint
-  - no surface/ground in a group     -> a ContactHalfSpace at global zero
-  - no force law named (xml only)    -> SpringDamper
-  - OSIM geometries with no force    -> inert (no model), matching OpenSim semantics
+Defaults::
+
+  geometry type missing (xml)      -> ContactPoint
+  no surface/ground in a group     -> a ContactHalfSpace at global zero
+  no force law named (xml only)    -> SpringDamper
+  OSIM geometries with no force    -> inert (no model), matching OpenSim semantics
 
 Importing the geometry classes here also triggers the @register_penetration
 decorators (via the contact_geometries package __init__), so the penetration

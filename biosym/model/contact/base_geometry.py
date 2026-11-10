@@ -49,7 +49,7 @@ def register_penetration(type_a, type_b):
     types, identified by class name.
 
     The decorated function takes (a, b): two dicts of arrays describing n
-    pairs at once, one dict per side, with keys
+    pairs at once, one dict per side, with keys::
 
         "pos"    (n, 3) reference point in the ground frame
         "vel"    (n, 3) velocity of the reference point in the ground frame
@@ -61,7 +61,7 @@ def register_penetration(type_a, type_b):
     "normal_velocity" (n,), "tangential_velocity" (n, 3), "normal" (n, 3) and
     "contact_point" (n, 3). The penetration_decompose helper builds the dict.
 
-    Lives in the geometry subclass modules, not here, e.g. in contact_sphere.py:
+    Lives in the geometry subclass modules, not here, e.g. in contact_sphere.py::
 
         @register_penetration("ContactSphere", "ContactHalfSpace")
         def _sphere_vs_plane(sphere, plane):

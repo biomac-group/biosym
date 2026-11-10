@@ -23,12 +23,14 @@ expression per geometry and lambdified them, which made every contact
 geometry add to the compile time of every function using contact forces.)
 
 Interfaces kept from the symbolic implementation, with the same signatures
-and row orders, so no caller has to change:
+and row orders, so no caller has to change::
+
   force_fn(*s_flat, *c_flat) -> (n_contrib, 3) force of each contribution
   pos_fn(*s_flat, *c_flat)   -> (n_contrib, 3) its geometry reference point
   app_fn(*s_flat, *c_flat)   -> (n_contrib, 3) the point the force acts at
   kin_fn(*s_flat, *c_flat)   -> (n_pairs, 6)   [tangential velocity | normal]
   depth_fn(*s_flat, *c_flat) -> (n_pairs,)     penetration depth (+ = penetrating)
+
 s_flat / c_flat are states.filter('model').flatten() and
 constants.filter('model').flatten(), i.e. the model._symbols order.
 Contributions are ordered pair by pair: the pair's feature, then its `other`
@@ -468,14 +470,20 @@ class BaseContact(ABC):
         self._build_geometries(model).
         """
 
-    @abstractmethod
     def _pair_force(self, pen):
         """
         Contact force on each pair's feature, (n_pairs, 3), from the
         penetration dict of arrays (see base_geometry.register_penetration).
         Pure JAX, batched over pairs. The reaction on a real-body `other` is
         added by _contributions.
+
+        Not abstract: a model that keeps its forces as states and ties them to its law by constraints (an implicit
+        contact model) never evaluates a pairwise force law. A pair-law model must override it.
         """
+        raise NotImplementedError(
+            f"{type(self).__name__} uses BaseContact's pairwise pipeline (forward / forward_from_kinematics) but does not "
+            "implement _pair_force(pen). Implement it, or override forward() if the forces come from states."
+        )
 
     # ------------------------------------------------------------------
     # Numeric evaluation from a caller's forward kinematics.

@@ -52,10 +52,13 @@ class ImplicitContact:
         self._n_per_body = 6 if states == "wrench" else 7
         self._body_weight = None
         self._origin_idx = None
+        # Set by the dynamics constraint when it builds this model's law rows inside its per-node residual, from RNEA's
+        # own kinematics (see `law_rows`): this model then carries no constraints of its own.
+        self.fused_law = False
 
     def __getattr__(self, name):
         # everything else (geometries, depth_fn, force_fn, plot, ...) is the wrapped law's
-        if name in ("inner", "bodies", "_body_weight", "states", "cop_bound", "_n_per_body", "_origin_idx") or name.startswith("__"):
+        if name in ("inner", "bodies", "_body_weight", "states", "cop_bound", "_n_per_body", "_origin_idx", "fused_law") or name.startswith("__"):
             raise AttributeError(name)
         return getattr(self.inner, name)
 
@@ -134,14 +137,55 @@ class ImplicitContact:
         free = moment[..., 1] - rz * force[..., 0] + rx * force[..., 2]
         return jnp.concatenate([force, jnp.stack([rx, ry, rz], axis=-1), free[..., None]], axis=-1)
 
-    def _gap(self, node, law, constants):
+    def _gap_from(self, gc, law, origin_height):
         """State minus law per body, flattened; for ``cop`` the wrench rows plus the row putting the centre of pressure
-        on the ground plane."""
-        gc = jnp.asarray(node.gc_model).reshape(len(self.bodies), self._n_per_body)
+        on the ground plane (``origin_height`` is the height of the contact bodies' origins)."""
+        gc = jnp.asarray(gc).reshape(len(self.bodies), self._n_per_body)
         if self.states == "wrench":
             return (gc - law).reshape(-1)
-        plane = gc[:, 4] + self._origin_height(node.q, constants)
+        plane = gc[:, 4] + origin_height
         return jnp.concatenate([self._wrench(gc.reshape(-1)) - law, plane[:, None]], axis=-1).reshape(-1)
+
+    def _gap(self, node, law, constants):
+        """`_gap_from` for a node, with the origin heights from this model's own kinematics (only ``cop`` needs them)."""
+        height = self._origin_height(node.q, constants) if self.states == "cop" else None
+        return self._gap_from(node.gc_model, law, height)
+
+    # ---- the law from kinematics a recursion already computed (RNEA)
+    def law_spec(self, model, body_order):
+        """Static description for `law_rows`, built once: the wrapped law's kinematics spec plus the index of every
+        contact body in the caller's body order."""
+        spec = dict(self.inner.kinematics_spec(model, body_order))
+        spec["origin_caller"] = np.array([list(body_order).index(b) for b in self.bodies], dtype=int)
+        return spec
+
+    def law_rows(self, spec, rotations, positions, velocities, gc):
+        """
+        Rows ``contact state - law`` from the kinematics of the caller's recursion, instantaneous contact velocity.
+
+        The wrapped law is evaluated from the per-body rotations, positions and spatial velocities RNEA computes anyway
+        (`BaseContact.forward_from_kinematics`), so the rows need no kinematics pass of their own. They agree with
+        `_residual` by construction, up to RNEA normalising the joint axes.
+
+        Parameters
+        ----------
+        spec : dict
+            From `law_spec`.
+        rotations, positions, velocities : sequences indexed by body
+            R(body <- ground), body origin in ground and body-frame spatial velocity ``[omega; v_O]`` as ``(6, 1)``.
+        gc : array-like
+            The contact states of the node.
+
+        Returns
+        -------
+            The rows of one node, flattened per body as `_residual`, normalised by the body weight.
+        """
+        forces, moments = self.inner.forward_from_kinematics(spec, rotations, positions, velocities)
+        law = jnp.concatenate([forces, moments], axis=-1) / self._body_weight
+        height = None
+        if self.states == "cop":
+            height = jnp.stack([jnp.asarray(positions[i]).reshape(3)[1] for i in spec["origin_caller"]])
+        return self._gap_from(gc, law, height)
 
     # ---- the law, normalised like the states
     def law(self, node, constants, model):
@@ -179,9 +223,13 @@ class ImplicitContact:
         return 1 if self.velocity == "backward_difference" else 0
 
     def get_n_constraints(self, model=None, settings=None, *args, **kwargs):
+        if self.fused_law:
+            return 0            # the rows are part of the dynamics constraint
         return self.get_n_states() * int(settings["nnodes"]) if settings is not None else 0
 
     def get_nnz(self, model, settings):
+        if self.fused_law:
+            return 0
         nq, nc = int(model.coordinates.n), self.get_n_states()
         n = int(settings["nnodes"])
         if self.velocity == "backward_difference":

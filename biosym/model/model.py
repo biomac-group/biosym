@@ -1462,11 +1462,22 @@ class BiosymModel:
         # an input, which is what the OpenSim inverse-dynamics comparisons and
         # any caller supplying prescribed loads rely on.
         # (An implicit contact model carries its forces as states, so there is nothing to fuse.)
-        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False):
+        # Fusing needs the contact model's body kinematics (`_kin`); a custom model that reads its forces from its own
+        # states and brings no kinematics of this kind stays on the separate path.
+        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False) \
+                and getattr(self.gc_model, "_kin", None) is not None:
             rnea_contact_fun = rnea.get_rnea_biosym(self, fuse_contact=True)
             self._precompile_fn(
                 rnea_contact_fun, (self.default_states, self.default_constants),
                 "rnea_contact", is_jax_fn=True)
+
+        # An implicit contact model's law rows (state - law) from the same first pass, returned next to the torques:
+        # the dynamics constraint appends them to its per-node residual (see constraints.dynamics).
+        if getattr(self, "gc_model", None) is not None and getattr(self.gc_model, "implicit", False) \
+                and hasattr(self.gc_model, "law_rows"):
+            # Registered as the plain jitted function, not through _precompile_fn: that wrapper filters the states to
+            # the 'model' group, which drops the contact states the law rows need.
+            self.run["rnea_law"] = rnea.get_rnea_biosym(self, law=True)
 
         # ABA's recursion assumes one independent DOF per joint, which a driven
         # joint breaks (its motion belongs to another coordinate), so ABA is
@@ -1485,7 +1496,8 @@ class BiosymModel:
 
         # Contact-fused ABA, for forward simulation that would otherwise have to
         # evaluate the contact model separately and feed the forces back in.
-        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False):
+        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False) \
+                and getattr(self.gc_model, "_kin", None) is not None:
             aba_contact_fun = aba.get_aba_biosym(self, fuse_contact=True)
             self._precompile_fn(
                 aba_contact_fun, (self.default_states, self.default_constants),

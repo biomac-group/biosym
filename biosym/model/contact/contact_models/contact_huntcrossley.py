@@ -6,7 +6,7 @@ from biosym.model.contact.base_contact import BaseContact
 
 
 def hertz_coefficient(plane_strain_modulus, radius):
-    """Simbody's Hertz coefficient C (N/m^1.5) for a sphere on a half-space.
+    """Simbody's Hertz coefficient C (N/m^1.5) for a sphere on a half-space::
 
         k = 0.5 * E*^(2/3)
         C = (4/3) * k * sqrt(R * k)   ==   0.4714 * E* * sqrt(R)
@@ -20,7 +20,7 @@ def hertz_coefficient(plane_strain_modulus, radius):
     BioMAC-Sim-Toolbox's own generated contact code carries.
 
     To go the other way -- to keep a coefficient C that was calibrated directly,
-    rather than adopting a physical modulus -- invert it:
+    rather than adopting a physical modulus -- invert it::
 
         E* = C / (0.4714 * sqrt(R))
 
@@ -45,10 +45,12 @@ class HuntCrossley(BaseContact):
     radius-0 geometry produces no force at all; the constructor rejects one
     rather than letting it pass silently. Use `springdamper` for point contact.
 
-    Normal force (Hertzian elastic + Hunt-Crossley dissipation):
+    Normal force (Hertzian elastic + Hunt-Crossley dissipation)::
+
         f_n = C * x_+^(3/2) * diss_+ + grad_bias * x
         C    = 0.4714 * E* * sqrt(R)          (see hertz_coefficient)
         diss = 1 + (3/2) * c * xdot
+
     x is penetration depth, xdot its rate, c the dissipation, and E* the
     plane-strain modulus in N/m^2 that OpenSim stores in `stiffness` -- which is
     NOT the coefficient of x^1.5 and differs from it by ~12x at Falisse's
@@ -67,12 +69,14 @@ class HuntCrossley(BaseContact):
     Friction (smoothed three-coefficient model), evaluated at the slip velocity vt
     of the contact station R - x_+/2 below the sphere centre, i.e. the centre's
     tangential velocity plus omega x (-(R - x_+/2) n), so a rolling foot does not
-    slip:
+    slip::
+
         F_f = -f_n * [ blend * vt / sqrt(|vt|^2 + v_t^2) + uv * vt ]
         blend = ud + 2 (us - ud) / (1 + |vt|^2 / v_t^2)
+
     static (us) blending to dynamic (ud) with slip, plus viscous (uv). The
     OpenSim min(vs/vt, 1) ramp is replaced by the smooth
-    vt / sqrt(|vt|^2 + v_t^2) for differentiability.
+    ``vt / sqrt(|vt|^2 + v_t^2)`` for differentiability.
 
     Parameters map directly onto the OSIM HuntCrossleyForce_ContactParameters
     (stiffness, dissipation, static/dynamic/viscous_friction, transition_velocity)

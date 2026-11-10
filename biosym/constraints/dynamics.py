@@ -46,6 +46,33 @@ class Constraint(BaseConstraint):
         if g_mag <= 0:      # zero gravity: the scale only normalises the residual, so use standard gravity
             g_mag = 9.80665
         self.body_weight_n = bodymass * g_mag
+        # Rows of an implicit contact model that are built inside this constraint's per-node residual, from RNEA's own
+        # kinematics (see _fused_law); the contact model then carries no constraints of its own.
+        self.ncons_gc = self._law_rows_per_node()
+        self.ncons_node = self.ncons_model + self.ncons_gc
+        self.row_scale = np.concatenate([np.full(self.ncons_model, 1.0 / self.body_weight_n), np.ones(self.ncons_gc)])
+
+    def _law_rows_per_node(self):
+        """Number of contact-law rows appended to every dynamics node, 0 when the contact model keeps its own.
+
+        Possible for an implicit contact model with the instantaneous contact velocity on the RNEA backend, when
+        every node is a dynamics node (a periodic problem, or a single node): the law is then evaluated from the
+        kinematics RNEA computes for the dynamics, sharing one pass over the bodies.
+        """
+        gc = getattr(self.model, "gc_model", None)
+        fused = (
+            gc is not None
+            and getattr(gc, "implicit", False)
+            and getattr(gc, "velocity", None) == "instantaneous"
+            and hasattr(gc, "law_rows")
+            and "rnea_law" in getattr(self.model, "run", {})
+            and not getattr(self.model, "compile_eom", True)
+            and getattr(self.model, "fused_contact", True)
+            and (self.settings.get("nnodes") == 1 or self.qd_mirror is not None)
+        )
+        if gc is not None and hasattr(gc, "fused_law"):
+            gc.fused_law = bool(fused)
+        return int(gc.get_n_states()) if fused else 0
 
     def _get_info(self):
         return {
@@ -53,9 +80,10 @@ class Constraint(BaseConstraint):
             "description": "Base dynamics constraint class for biosym constraints.",
             "required_variables": {"states": ["model"], "constants": ["model"]},
             "nnz": self.get_nnz(),
-            "nnz_model": self.ncons_model * self.settings.get("nvpn") * self.settings.get("nnodes"),
+            "nnz_model": self.ncons_node * self.settings.get("nvpn") * self.settings.get("nnodes"),
             "ncons": self.get_n_constraints(),
-            "ncons_pernode": self.ncons_model,
+            "ncons_pernode": self.ncons_node,
+            "row_scale": self.row_scale,
             "n_dyn_nodes": self._n_dyn_nodes(),
             "body_weight_n": self.body_weight_n,
             "nq": self.nq,
@@ -111,7 +139,7 @@ class Constraint(BaseConstraint):
         return nnodes if self.qd_mirror is not None else nnodes - 1
 
     def get_n_constraints(self):
-        return self.ncons_model * self._n_dyn_nodes() + self.model.actuator_model.get_n_constraints(self.model, self.settings) + self.model.gc_model.get_n_constraints(self.model, self.settings)
+        return self.ncons_node * self._n_dyn_nodes() + self.model.actuator_model.get_n_constraints(self.model, self.settings) + self.model.gc_model.get_n_constraints(self.model, self.settings)
 
     def get_nnz(self):
         nnz = 0
@@ -125,9 +153,9 @@ class Constraint(BaseConstraint):
             # predecessor's qd (one extra qd-sized block per node) and on the
             # step size h, i.e. on the global dur (or, if adaptive, on its own
             # h[i]): one extra scalar column per node.
-            nnz += self.ncons_model * (self.nvpn_opt + self.nq + 1) * self._n_dyn_nodes()
+            nnz += self.ncons_node * (self.nvpn_opt + self.nq + 1) * self._n_dyn_nodes()
         else:
-            nnz += self.ncons_model * self.nvpn_opt
+            nnz += self.ncons_node * self.nvpn_opt
         return nnz
 
 
@@ -275,7 +303,22 @@ def _use_fused_contact(model):
     )
 
 
+def _fused_law(model):
+    """Whether the contact-law rows of an implicit contact model are part of the dynamics residual."""
+    gc = getattr(model, "gc_model", None)
+    return bool(getattr(gc, "fused_law", False)) and "rnea_law" in getattr(model, "run", {})
+
+
 def _conf_core(model, states, constants, states_prev=None, h=None):
+    if _fused_law(model):
+        # Torques and contact-law rows from one RNEA sweep: the law is evaluated from the recursion's own kinematics
+        # (positions, velocities and rotations of the bodies), so its derivatives come with the dynamics Jacobian and
+        # no second kinematics pass is compiled. Returns (residual, law rows).
+        states_filled = calc_forces(states, model, constants, states_prev=states_prev, h=h)
+        full_tau = jnp.zeros(model.accs.n, dtype=states.qd.dtype).at[model.tau.combined_idx].set(states_filled.tau)
+        tau, law = model.run["rnea_law"](states_filled, constants)
+        return tau - full_tau, law
+
     if _use_fused_contact(model):
         # Contact is computed inside the recursion from its own forward
         # kinematics, so only the actuators are evaluated here -- running
@@ -359,7 +402,10 @@ def conf_bwd(model, states, states_prev, h, constants, qd_prev_mirror=None, actu
         if actuator_prev_mirror is None
         else states_prev.replace(actuator_model=states_prev.actuator_model[actuator_prev_mirror])
     )
-    return h * _conf_core(model, states, constants, states_prev=actuator_states_prev, h=h)
+    core = _conf_core(model, states, constants, states_prev=actuator_states_prev, h=h)
+    if isinstance(core, tuple):                       # dynamics residual (scaled by h) and the contact-law rows
+        return jnp.concatenate([h * core[0], core[1]])
+    return h * core
 
 
 def conf_zero(model, states, constants):
@@ -367,7 +413,8 @@ def conf_zero(model, states, constants):
     no predecessor states for the actuator model (Hill2d falls back to its own
     zero-fiber-velocity boundary convention)."""
     states = states.replace(qdd=jnp.zeros_like(states.qd))
-    return _conf_core(model, states, constants)
+    core = _conf_core(model, states, constants)
+    return jnp.concatenate(core) if isinstance(core, tuple) else core
 
 
 def _node_h(globals_dict, settings, n_intervals):
@@ -411,7 +458,7 @@ def confun(modelfn_bwd, modelfn_zero, modelfn_periodic, states_list, globals_dic
         vals = jax.vmap(modelfn_bwd, in_axes=(0, 0, 0, None))(
             states_list[1:nnodes], states_list[0 : nnodes - 1], h, constants
         )
-    data_model = (1 / info['body_weight_n'] * vals.squeeze()).reshape(-1)
+    data_model = (jnp.asarray(info['row_scale']) * vals).reshape(-1)  # dynamics rows in body weights, law rows as they are
 
     if model.actuator_model.get_n_constraints(model, settings) > 0:
         c_act = model.actuator_model.constraints((states_list, globals_dict), constants, model, settings)
@@ -540,7 +587,7 @@ def jacobian(modelfn_bwd, modelfn_zero, modelfn_periodic, states_list, globals_d
         else:
             rows_out, cols_out, data_out = rows_rest, cols_rest, data_rest
 
-    data_out = (1 / info['body_weight_n'] * data_out).reshape(-1)
+    data_out = (jnp.asarray(info['row_scale'])[np.asarray(rows_out) % ncons_sympy] * data_out).reshape(-1)
 
     row_offset = info.get('ncons_pernode') * info.get('n_dyn_nodes')
     if model.actuator_model.get_n_constraints(model, settings) > 0:

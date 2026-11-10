@@ -1471,7 +1471,7 @@ def qddot_step_biosym(model, *, regularization=DEFAULT_ABA_REGULARIZATION, gravi
 
 
 def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
-                       contact_callback=None, contact_body_slots=None):
+                       contact_callback=None, contact_body_slots=None, law_callback=None):
     """Return a pure-JAX Recursive Newton-Euler Algorithm (RNEA) kernel for the model.
 
     Returns a function rnea(q, qd, qdd, ext_input, constants) -> tau_rnea of shape (n_qd,).
@@ -1497,6 +1497,15 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
     contact_body_slots : array of int, optional
         Per body, its index into the contact model's per-body output, or -1 for
         bodies contact never touches. Required with contact_callback.
+    law_callback : callable, optional
+        `f(rotations, positions, velocities, constants, aux) -> rows`, called
+        once after the kinematics sweep with this recursion's own per-body
+        R(body<-ground), absolute position and spatial velocity, and the
+        caller's `aux` array (the contact states). The returned rows are handed
+        back next to the torques, so the rnea function returns `(tau, rows)`
+        and takes `aux` as a sixth argument. This is how an implicit contact
+        model builds its law rows from the kinematics already computed here,
+        instead of running a second kinematics pass of its own.
     """
     if jax is None:
         raise ImportError("JAX is required for get_rnea_jax_model")
@@ -1510,7 +1519,7 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
     n_qd = runtime_model["n_qd"]
     n_ext = runtime_model["n_ext"]
 
-    def _run_rnea_impl(q, qd, qdd, ext_forces_conc, constants):
+    def _run_rnea_impl(q, qd, qdd, ext_forces_conc, constants, aux=None):
         """
         Recursive Newton-Euler Algorithm (RNEA) — pure-JAX inverse dynamics.
 
@@ -1652,7 +1661,7 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
                 v_parent          = v_list[parent_index]
                 absolute_rotation = local_rotation @ abs_rotation_list[parent_index]
 
-            if contact_callback is not None:
+            if contact_callback is not None or law_callback is not None:
                 abs_position_list.append(_absolute_position(
                     parent_index, translation_parent,
                     abs_position_list, abs_rotation_list))
@@ -1697,6 +1706,10 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
                 p_bias_list, abs_rotation_list,
                 *contact_callback(abs_rotation_list, abs_position_list, v_list, constants),
                 contact_body_slots)
+
+        # ── Law rows of an implicit contact model, from the same kinematics ──
+        law_rows = (law_callback(abs_rotation_list, abs_position_list, v_list, constants, aux)
+                    if law_callback is not None else None)
 
         # ── Pass 2: Forward accelerations with prescribed q̈ ──────────────────
         a_ground = jnp.vstack([jnp.zeros((3, 1), dtype=float_dtype), gravity_sign * constants[g_indices][:, None]])
@@ -1748,15 +1761,15 @@ def get_rnea_jax_model(model, *, gravity_sign=-1.0, ext_force_callback=None,
                     rotation_list[body_index], translation_list[body_index], f_i
                 )
 
-        return tau_rnea
+        return tau_rnea if law_callback is None else (tau_rnea, law_rows)
 
     @jit
-    def run_rnea(q, qd, qdd, ext_input, constants):
+    def run_rnea(q, qd, qdd, ext_input, constants, aux=None):
         if ext_force_callback is not None:
             ext_forces_conc = ext_force_callback(q, qd, constants, ext_input)
         else:
             ext_forces_conc = ext_input
-        return _run_rnea_impl(q, qd, qdd, ext_forces_conc, constants)
+        return _run_rnea_impl(q, qd, qdd, ext_forces_conc, constants, aux)
 
     return run_rnea
 
@@ -1792,7 +1805,26 @@ def build_contact_hook(model):
     return callback, slots
 
 
-def get_rnea_biosym(model, *, gravity_sign=-1.0, fuse_contact=False):
+def build_law_hook(model):
+    """Wire an implicit contact model's law rows into the recursion as a law callback.
+
+    Returns the callback for `get_rnea_jax_model(law_callback=...)`, or None when the model has no implicit contact
+    model. The callback evaluates the contact law from the recursion's own kinematics and returns the rows
+    ``contact state - law`` (`ImplicitContact.law_rows`), so the law needs no kinematics pass of its own.
+    """
+    gc_model = getattr(model, "gc_model", None)
+    if gc_model is None or not getattr(gc_model, "implicit", False):
+        return None
+    body_keys = [spec["name"] for spec in _build_runtime_model(model)["body_specs"]]
+    spec = gc_model.law_spec(model, body_keys)
+
+    def callback(rotations, positions, velocities, constants, aux):
+        return gc_model.law_rows(spec, rotations, positions, velocities, aux)
+
+    return callback
+
+
+def get_rnea_biosym(model, *, gravity_sign=-1.0, fuse_contact=False, law=False):
     """Return a biosym-compatible RNEA function.
 
     With `fuse_contact=True` the model's ground-contact forces are computed
@@ -1800,12 +1832,18 @@ def get_rnea_biosym(model, *, gravity_sign=-1.0, fuse_contact=False):
     `states.ext_forces` already carries -- so `states` need not (and normally
     does not) hold contact forces on that path. See get_rnea_jax_model's
     `contact_callback` for why this is worth doing.
+
+    With `law=True` (an implicit contact model) the returned function gives `(tau, law_rows)`: the torques and the
+    rows ``contact state - law`` of the contact model, both from the one kinematics sweep (see `build_law_hook`).
     """
     contact_callback, contact_body_slots = (
         build_contact_hook(model) if fuse_contact else (None, None))
+    law_callback = build_law_hook(model) if law else None
+    if law and law_callback is None:
+        raise ValueError("get_rnea_biosym(law=True) needs a model with an implicit contact model.")
     rnea_fn = get_rnea_jax_model(
         model, gravity_sign=gravity_sign,
-        contact_callback=contact_callback, contact_body_slots=contact_body_slots)
+        contact_callback=contact_callback, contact_body_slots=contact_body_slots, law_callback=law_callback)
     _n_accs = model.accs.n
     _n_ext = model.ext_forces.n + model.ext_torques.n
 
@@ -1827,6 +1865,8 @@ def get_rnea_biosym(model, *, gravity_sign=-1.0, fuse_contact=False):
             ext_forces = jnp.zeros((_n_ext,), dtype=q.dtype)
 
         constants_array = constants.filter('model').to_array()
+        if law_callback is not None:
+            return rnea_fn(q, qd, qdd, ext_forces, constants_array, jnp.asarray(states.gc_model))
         return rnea_fn(q, qd, qdd, ext_forces, constants_array)
 
     return partial(rnea_biosym, model=model)
