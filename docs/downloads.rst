@@ -14,6 +14,26 @@ the ``.yaml`` (or the ``.xml``/``.osim`` where no ``.yaml`` is given) with
 
    model = load_model("gait2d/gait2d.yaml")
 
+Examples package
+================
+
+All example scripts with the models and data they load. Unzip it, go into the
+folder and run a script from there. The paths inside the scripts and setup files
+then work as they are.
+
+.. code-block:: bash
+
+   cd biosym_examples
+   python examples/basic/02_predictive_simulation_2d.py
+
+The package holds the ``examples`` folder, the 2D models of the basic examples,
+the shipped 3D model ``sipp_runmad`` and the measured data of the tracking and
+running examples. The stored results of the solves are not in it. The examples
+make them when you run them. The package is about 20 MB, most of it the marker
+data of the tracking example.
+
+:download:`Download biosym_examples.zip <_generated_downloads/biosym_examples.zip>`
+
 2D models
 =========
 

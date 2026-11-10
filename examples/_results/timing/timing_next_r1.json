@@ -1,0 +1,15 @@
+{
+ "phase": "next",
+ "t_import": 0.764562820084393,
+ "t_build_running": 18.488884821999818,
+ "t_solve_running": 841.7661117679672,
+ "running": {
+  "status": 0,
+  "msg": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).'",
+  "obj": -3.141267038792655,
+  "iters": -1,
+  "wall_time_setup": 16.891795567935333,
+  "wall_time_solve": 841.0771854850464
+ },
+ "t_total": 862.9671586180339
+}

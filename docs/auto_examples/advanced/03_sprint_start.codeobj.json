@@ -1,0 +1,434 @@
+{
+ "BaseObjective": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.objectives.base_objective",
+   "module_short": "biosym.objectives.base_objective",
+   "name": "BaseObjective"
+  }
+ ],
+ "Collocation": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  }
+ ],
+ "_with_contact_states": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.utils.initial_guess",
+   "module_short": "biosym.ocp.utils.initial_guess",
+   "name": "_with_contact_states"
+  }
+ ],
+ "biosym_states.Globals": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.utils.states",
+   "module_short": "biosym.utils",
+   "name": "Globals"
+  }
+ ],
+ "cloudpickle.load": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "cloudpickle",
+   "module_short": "cloudpickle",
+   "name": "load"
+  }
+ ],
+ "config_with_speed": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.utils.speed",
+   "module_short": "biosym.ocp.utils.speed",
+   "name": "config_with_speed"
+  }
+ ],
+ "coordinate_names": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.utils.prior_guess",
+   "module_short": "biosym.ocp.utils.prior_guess",
+   "name": "coordinate_names"
+  }
+ ],
+ "equilibrate_muscles": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.utils.prior_guess",
+   "module_short": "biosym.ocp.utils.prior_guess",
+   "name": "equilibrate_muscles"
+  }
+ ],
+ "find_repo_root": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.utils.paths",
+   "module_short": "biosym.utils.paths",
+   "name": "find_repo_root"
+  }
+ ],
+ "get_symmetry_indices": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.constraints.periodicity",
+   "module_short": "biosym.constraints.periodicity",
+   "name": "get_symmetry_indices"
+  }
+ ],
+ "get_symmetry_signs": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.constraints.periodicity",
+   "module_short": "biosym.constraints.periodicity",
+   "name": "get_symmetry_signs"
+  }
+ ],
+ "jax.grad": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax",
+   "module_short": "jax",
+   "name": "grad"
+  }
+ ],
+ "jax.jit": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax",
+   "module_short": "jax",
+   "name": "jit"
+  }
+ ],
+ "jax.scipy.special.logsumexp": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.scipy.special",
+   "module_short": "jax.scipy.special",
+   "name": "logsumexp"
+  }
+ ],
+ "jnp.asarray": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "asarray"
+  }
+ ],
+ "jnp.clip": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "clip"
+  }
+ ],
+ "jnp.concatenate": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "concatenate"
+  }
+ ],
+ "jnp.log": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "log"
+  }
+ ],
+ "jnp.ones": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "ones"
+  }
+ ],
+ "jnp.sum": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "sum"
+  }
+ ],
+ "jnp.zeros": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "zeros"
+  }
+ ],
+ "jnp.zeros_like": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "jax.numpy",
+   "module_short": "jax.numpy",
+   "name": "zeros_like"
+  }
+ ],
+ "least_squares": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "scipy.optimize",
+   "module_short": "scipy.optimize",
+   "name": "least_squares"
+  }
+ ],
+ "load_model": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.model.model",
+   "module_short": "biosym.model.model",
+   "name": "load_model"
+  }
+ ],
+ "load_summary": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.results.summary",
+   "module_short": "biosym.results.summary",
+   "name": "load_summary"
+  }
+ ],
+ "np.array": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "array"
+  }
+ ],
+ "np.asarray": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "asarray"
+  }
+ ],
+ "np.clip": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "clip"
+  }
+ ],
+ "np.concatenate": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "concatenate"
+  }
+ ],
+ "np.deg2rad": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "deg2rad"
+  }
+ ],
+ "np.gradient": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "gradient"
+  }
+ ],
+ "np.linspace": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "linspace"
+  }
+ ],
+ "np.zeros": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "zeros"
+  }
+ ],
+ "os.chdir": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os",
+   "module_short": "os",
+   "name": "chdir"
+  }
+ ],
+ "os.environ.get": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os.environ",
+   "module_short": "os.environ",
+   "name": "get"
+  }
+ ],
+ "os.makedirs": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os",
+   "module_short": "os",
+   "name": "makedirs"
+  }
+ ],
+ "os.path.exists": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os.path",
+   "module_short": "os.path",
+   "name": "exists"
+  }
+ ],
+ "os.path.expanduser": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os.path",
+   "module_short": "os.path",
+   "name": "expanduser"
+  }
+ ],
+ "os.path.join": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os.path",
+   "module_short": "os.path",
+   "name": "join"
+  }
+ ],
+ "plot_summary": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.results.summary",
+   "module_short": "biosym.results.summary",
+   "name": "plot_summary"
+  }
+ ],
+ "plt.show": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.pyplot",
+   "module_short": "matplotlib.pyplot",
+   "name": "show"
+  }
+ ],
+ "plt.subplots": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.pyplot",
+   "module_short": "matplotlib.pyplot",
+   "name": "subplots"
+  }
+ ],
+ "save_summary": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.results.summary",
+   "module_short": "biosym.results.summary",
+   "name": "save_summary"
+  }
+ ],
+ "states_dict_to_x": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.utils.vectorize",
+   "module_short": "biosym.ocp.utils",
+   "name": "states_dict_to_x"
+  }
+ ],
+ "summarize_solution": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.results.summary",
+   "module_short": "biosym.results.summary",
+   "name": "summarize_solution"
+  }
+ ],
+ "view_solution": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.results.viewer3d",
+   "module_short": "biosym.results.viewer3d",
+   "name": "view_solution"
+  }
+ ],
+ "yaml.safe_dump": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "yaml",
+   "module_short": "yaml",
+   "name": "safe_dump"
+  }
+ ],
+ "yaml.safe_load": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "yaml",
+   "module_short": "yaml",
+   "name": "safe_load"
+  }
+ ]
+}

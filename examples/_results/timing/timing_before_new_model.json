@@ -1,0 +1,27 @@
+{
+ "tag": "r2",
+ "linear_solver": "ma57",
+ "t_import": 1.8423687039976357,
+ "t_build_standing": 27.07349799300573,
+ "t_prior_guess": 5.597588370001176,
+ "t_solve_standing": 1.8406970990035916,
+ "standing": {
+  "status": 0,
+  "msg": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).'",
+  "obj": 3.7771664011372824e-05,
+  "iters": -1,
+  "wall_time_setup": 12.053201568996883,
+  "wall_time_solve": 1.7784817659994587
+ },
+ "t_total": 1071.8133866899952,
+ "t_build_running": 37.10585826999886,
+ "t_solve_running": 996.4035013290049,
+ "running": {
+  "status": 0,
+  "msg": "b'Algorithm terminated successfully at a locally optimal point, satisfying the convergence tolerances (can be specified by options).'",
+  "obj": -3.5976540910201114,
+  "iters": -1,
+  "wall_time_setup": 36.089237152998976,
+  "wall_time_solve": 995.5848415750006
+ }
+}

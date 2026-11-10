@@ -96,10 +96,47 @@ MODEL_BUNDLES = {
     + [(f, f"Geometry/{f.name}") for f in sorted((SIPP_SRC / "Geometry").glob("*.vtp"))],
 }
 
+# The examples package: every example script with the models and data it loads, in the layout of the repository, so the
+# paths inside the scripts and setup files work after unzipping. The stored results of the solves are not included.
+EXAMPLES_README = """biosym examples
+
+Install biosym (pip install biosym), unpack this folder and run a script from inside it:
+
+    cd biosym_examples
+    python examples/basic/02_predictive_simulation_2d.py
+
+The 3D examples and the sprint start need a solver with the HSL linear solvers (see the biosym documentation).
+"""
+
+
+def _tree(folder, prefix, skip=("__pycache__", "_results")):
+    """Return (path, archive name) pairs for all files below ``folder``, left out: names in ``skip``."""
+    return [
+        (f, f"biosym_examples/{prefix}/{f.relative_to(folder).as_posix()}")
+        for f in sorted(folder.rglob("*"))
+        if f.is_file() and not any(part in skip or part.startswith(".") for part in f.relative_to(folder).parts)
+    ]
+
+
+_EXAMPLE_DATA = ["marker_data.trc", "grf_data.mot", "ik_data.mot", "gait_avg_joint_angles.mot", "gait_avg_grf.mot",
+                 "fukuchi_running_3_5ms.npz"]
+MODEL_BUNDLES["biosym_examples.zip"] = (
+    _tree(ROOT_DIR / "examples", "examples")
+    + _tree(SIPP_SRC, "docs/_models/sipp_runmad")
+    + _tree(MODELS_SRC / "gait2d", "tests/models/gait2d")
+    + _tree(MODELS_SRC / "gait2d_huntcrossley", "tests/models/gait2d_huntcrossley")
+    + _tree(MODELS_SRC / "gait2d_torque", "tests/models/gait2d_torque")
+    + _bundle(MODELS_SRC, ["pendulum.xml", "pendulum_3d.xml"], "biosym_examples/tests/models/")
+    + [(ROOT_DIR / "tests" / "collocation" / "walking2d_tracking.yaml", "biosym_examples/tests/collocation/walking2d_tracking.yaml")]
+    + _bundle(ROOT_DIR / "example_data", _EXAMPLE_DATA, "biosym_examples/example_data/")
+)
+
 for archive_name, files in MODEL_BUNDLES.items():
     with zipfile.ZipFile(DOWNLOADS_DIR / archive_name, "w", zipfile.ZIP_DEFLATED) as archive:
         for file_path, arcname in files:
             archive.write(file_path, arcname=arcname)
+        if archive_name == "biosym_examples.zip":
+            archive.writestr("biosym_examples/README.txt", EXAMPLES_README)
 
 # -- General configuration ---------------------------------------------------
 

@@ -15,16 +15,19 @@ For a standard install from PyPI:
 pip install biosym
 ```
 
-If you want the iteration dashboard features, install the dashboard extra:
+The iteration dashboard (`dash`) and the 3D viewer (`viser`) are core dependencies. Rendering videos with Blender
+(`biosym-render`) needs the optional `render` extra, because `bpy` is large:
 
 ```bash
-pip install "biosym[dashboard]"
+pip install "biosym[render]"
 ```
+
+With `uv`, add it to a project with `uv add biosym` (or `uv add "biosym[render]"`).
 
 For local development in this repository, use:
 
 ```bash
-uv sync --group dev
+uv sync --group dev          # add --extra render for the Blender rendering
 ```
 
 ### Optional: HSL linear solvers
@@ -106,6 +109,12 @@ batched_output = dynamics_fn(batched_states, model.default_constants)
 
 # The result contains one dynamics evaluation per batch element.
 print(batched_output.shape)
+```
+
+View a saved solution (written through `settings.output.file`) in the browser with the 3D viewer:
+
+```bash
+biosym-view result.pkl    # --no-browser, --port, --cycles, --still frame.png
 ```
 
 ## Near-term roadmap
