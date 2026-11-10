@@ -11,7 +11,7 @@ biosym = ["data/priors/*.npz"]
 
 [project]
 name = "biosym"
-version = "0.1.12"
+version = "0.2.0"
 description = "A Python toolbox for biomechanical movement simulation and optimal control"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -37,6 +37,8 @@ dependencies = [
     "absl-py>=2.3.0",
     "cloudpickle>=3.1.1",
     "cyipopt>=1.5.0",
+    "dash>=3.3.0",
+    "dash-ag-grid>=32.3.2",
     "flatbuffers>=25.2.10",
     "flax>=0.8.5",
     "jax>=0.4.30",
@@ -53,6 +55,7 @@ dependencies = [
 
 [project.scripts]
 biosym-view = "biosym.results.viewer3d:main"
+biosym-render = "biosym.results.render:main"
 
 [project.urls]
 Homepage = "https://github.com/biomac-group/biosym"
@@ -61,9 +64,10 @@ Repository = "https://github.com/biomac-group/biosym"
 Issues = "https://github.com/biomac-group/biosym/issues"
 
 [project.optional-dependencies]
-dashboard = [
-    "dash>=3.3.0",
-    "dash-ag-grid>=32.3.2",
+dashboard = []      # kept so that `biosym[dashboard]` keeps installing: dash is a core dependency now
+render = [
+    "bpy>=4.2",
+    "imageio-ffmpeg",
 ]
 docs = [
     "sphinx>=4.0",

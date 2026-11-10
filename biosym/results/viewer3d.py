@@ -260,15 +260,15 @@ def muscle_paths(osim_file):
     Parameters
     ----------
     osim_file : str or Path
-        OpenSim model with muscles whose ``GeometryPath`` lists ``PathPoint``s (and
-        ``ConditionalPathPoint``s) in the ``PathPointSet``.
+        OpenSim model with muscles whose ``GeometryPath`` lists ``PathPoint`` elements (and
+        ``ConditionalPathPoint`` elements) in the ``PathPointSet``.
 
     Returns
     -------
     list of dict
         One ``{"name", "bodies", "points"}`` per muscle, in file order and without the
         template muscle ``default``: the body of each path point and its location in that body's
-        frame ``(n_points, 3)``. ``MovingPathPoint``s (location driven by a coordinate) are
+        frame ``(n_points, 3)``. ``MovingPathPoint`` elements (location driven by a coordinate) are
         skipped, so the line runs between their neighbours; wrapping surfaces are ignored.
     """
     import xml.etree.ElementTree as ET
@@ -363,6 +363,171 @@ def _mirror_columns(names):
     return [names.index(_mirror_name(n)) if _mirror_name(n) in names else i for i, n in enumerate(names)]
 
 
+def contact_wrench(states, model):
+    """
+    Contact wrench of every contact body per node, in body weights.
+
+    Parameters
+    ----------
+    states : States
+        States of a solution; the contact states ``gc_model`` carry the loads of an implicit contact law.
+    model : BiosymModel
+        Provides the contact model (``gc_model``).
+
+    Returns
+    -------
+        ``(wrench, bodies)``: force and moment about the body origin ``(nodes, bodies, 6)`` in the ground frame (body
+        weights and body weights times metres) and the names of the bodies; ``(None, None)`` when the model has no
+        implicit contact law or the solution no contact states.
+    """
+    contact = getattr(model, "gc_model", None)
+    gc = getattr(states, "gc_model", None)
+    if contact is None or gc is None or not hasattr(contact, "_wrench"):
+        return None, None
+    gc = np.asarray(gc, dtype=float)
+    if gc.ndim != 2 or gc.shape[1] != len(contact.bodies) * contact._n_per_body:
+        return None, None
+    return np.asarray(contact._wrench(gc), dtype=float), [str(b) for b in contact.bodies]
+
+
+def mirror_wrench(wrench, bodies):
+    """
+    Contact wrench of the left/right mirrored motion (mirror plane ``z = 0``).
+
+    Parameters
+    ----------
+    wrench : numpy.ndarray
+        ``(nodes, bodies, 6)``, force then moment.
+    bodies : sequence of str
+        Body names in column order; each body takes the place of its left/right partner.
+
+    Returns
+    -------
+        The mirrored wrench: ``z`` of the force and ``x``, ``y`` of the moment change sign.
+    """
+    from biosym.constraints.periodicity import _mirror_name
+
+    perm = [bodies.index(_mirror_name(b)) if _mirror_name(b) in bodies else i for i, b in enumerate(bodies)]
+    return np.asarray(wrench)[:, perm] * np.array([1.0, 1.0, -1.0, -1.0, -1.0, 1.0])
+
+
+def foot_groups(bodies):
+    """
+    Group contact bodies into feet.
+
+    Parameters
+    ----------
+    bodies : sequence of str
+        Contact body names, e.g. ``["calcn_r", "toes_r", "calcn_l", "toes_l"]``.
+
+    Returns
+    -------
+        A list of ``(name, indices)``: ``"right"`` for the bodies ending in ``_r``, ``"left"`` for ``_l`` and the body
+        itself for any other name; groups in order of first appearance.
+    """
+    groups = {}
+    for i, b in enumerate(bodies):
+        side = "right" if str(b).endswith("_r") else "left" if str(b).endswith("_l") else str(b)
+        groups.setdefault(side, []).append(i)
+    return list(groups.items())
+
+
+def foot_forces(wrench, positions, bodies, threshold=0.02):
+    """
+    Ground reaction force and centre of pressure of every foot.
+
+    The force of a foot is the sum over its contact bodies. Its centre of pressure is the point on the ground plane
+    (``y = 0``) about which the summed moment is zero: ``x = M_z / F_y`` and ``z = -M_x / F_y`` with the moment taken
+    about the world origin, which equals the force-weighted mean of the contact points for normal forces. With no
+    vertical force the foot's body origins are used.
+
+    Parameters
+    ----------
+    wrench : numpy.ndarray
+        Force and moment about the body origins ``(frames, bodies, 6)`` in body weights (see `contact_wrench`).
+    positions : numpy.ndarray
+        Body origins ``(frames, bodies, 3)`` in metres, in the same body order as ``wrench``.
+    bodies : sequence of str
+        Names of the contact bodies.
+    threshold : float, optional
+        A foot whose force is below this many body weights is not loaded. Default 0.02.
+
+    Returns
+    -------
+        A dict with ``names`` (foot names), ``origin`` ``(frames, feet, 3)`` the centre of pressure in metres,
+        ``force`` ``(frames, feet, 3)`` in body weights and ``visible`` ``(frames, feet)`` (force above ``threshold``).
+    """
+    wrench = np.asarray(wrench, dtype=float)
+    positions = np.asarray(positions, dtype=float)
+    names, origin, force = [], [], []
+    for name, idx in foot_groups(bodies):
+        f = wrench[:, idx, :3]
+        total = f.sum(axis=1)
+        mean = positions[:, idx].mean(axis=1)
+        moment = (wrench[:, idx, 3:] + np.cross(positions[:, idx], f)).sum(axis=1)
+        fy = total[:, 1]
+        safe = np.where(np.abs(fy) > 1e-6, fy, 1.0)
+        cop = np.stack([moment[:, 2] / safe, np.zeros_like(fy), -moment[:, 0] / safe], axis=1)
+        ok = (np.abs(fy) > threshold) & (np.linalg.norm(cop - mean, axis=1) < 0.4)
+        names.append(name)
+        origin.append(np.where(ok[:, None], cop, mean))
+        force.append(total)
+    force = np.stack(force, axis=1)
+    return {"names": names, "origin": np.stack(origin, axis=1), "force": force,
+            "visible": np.linalg.norm(force, axis=2) > threshold}
+
+
+def arrow_mesh(base, vector, shaft_radius=0.011, head_radius=0.034, head_length=0.1, sides=8):
+    """
+    Triangle mesh of arrows (thin shaft, cone head) with a fixed topology, for both viewers.
+
+    Parameters
+    ----------
+    base : numpy.ndarray
+        Arrow tails ``(n, 3)``.
+    vector : numpy.ndarray
+        Arrow vectors ``(n, 3)`` in metres; the arrow ends at ``base + vector``. A zero vector collapses the arrow to
+        a point. The head shrinks with arrows shorter than 2.5 head lengths.
+    shaft_radius, head_radius, head_length : float, optional
+        Dimensions in metres.
+    sides : int, optional
+        Corners of the cross-section. Default 8.
+
+    Returns
+    -------
+        ``(vertices, faces)``: ``(n * (3 * sides + 1), 3)`` and ``(n * 5 * sides, 3)``; the vertices of an arrow are the
+        shaft ring at the tail, the shaft ring at the head's base, the head ring and the tip.
+    """
+    base = np.atleast_2d(np.asarray(base, dtype=float))
+    vec = np.atleast_2d(np.asarray(vector, dtype=float))
+    n = len(base)
+    length = np.linalg.norm(vec, axis=1, keepdims=True)
+    d = vec / np.maximum(length, 1e-12)
+    ref = np.where(np.abs(d[:, 1:2]) < 0.9, np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0, 0.0]]))
+    u = np.cross(d, ref)
+    u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-12)
+    v = np.cross(d, u)
+    h = np.minimum(head_length, 0.4 * length)                                   # (n, 1)
+    shrink = np.clip(h / head_length, 0.0, 1.0)
+    ang = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    circle = np.cos(ang)[None, :, None] * u[:, None, :] + np.sin(ang)[None, :, None] * v[:, None, :]    # (n, s, 3)
+    on = (length > 1e-9)[:, :, None]
+    neck = base + d * (length - h)
+    rings = [base[:, None] + circle * shaft_radius * shrink[:, :, None] * on,
+             neck[:, None] + circle * shaft_radius * shrink[:, :, None] * on,
+             neck[:, None] + circle * head_radius * shrink[:, :, None] * on]
+    tip = base + vec
+    vertices = np.concatenate(rings + [tip[:, None]], axis=1).reshape(-1, 3)
+    k = np.arange(sides)
+    k1 = (k + 1) % sides
+    quad = lambda a, b: np.concatenate([np.stack([a + k, a + k1, b + k1], 1), np.stack([a + k, b + k1, b + k], 1)])
+    per = np.concatenate([quad(0, sides),                                        # shaft
+                          quad(sides, 2 * sides),                                # annulus under the head
+                          np.stack([2 * sides + k, 2 * sides + k1, np.full(sides, 3 * sides)], 1)])     # cone
+    faces = (np.arange(n)[:, None, None] * (3 * sides + 1) + per[None]).reshape(-1, 3)
+    return vertices, faces
+
+
 def _muscle_activation(states, model):
     """Muscle activations ``(nodes, n_muscles)`` and names of a solution, or ``(None, None)``.
 
@@ -406,7 +571,8 @@ def motion_from_solution(solution, model, cycles=1, settings=None):
         Coordinates ``(frames, n_q)``, times ``(frames,)`` and a dict with
         ``dur``, ``speed`` and ``nnodes``; for a model with an OpenSim file whose muscles
         match the solution it also has ``activation`` ``(frames, n_muscles)`` and
-        ``muscle_names`` (file order).
+        ``muscle_names`` (file order); for an implicit contact law it has ``wrench`` ``(frames, bodies, 6)`` (contact
+        force and moment about the body origins, body weights) and ``wrench_bodies``.
     """
     if isinstance(solution, (str, Path)):
         with open(solution, "rb") as f:
@@ -418,11 +584,14 @@ def motion_from_solution(solution, model, cycles=1, settings=None):
     speed = float(np.linalg.norm(np.ravel(globals_.speed))) if globals_ is not None else 0.0
     h = dur / max(n - 1, 1)
     act, muscle_names = _muscle_activation(states, model)
+    wrench, wrench_bodies = contact_wrench(states, model)
     symmetric, negate = periodic_symmetry(settings)
     if symmetric and n > 1:
         q = expand_half_cycle(q, model.coordinates.names, negate)
         if act is not None:
             act = np.concatenate([act[:-1], act[:-1][:, _mirror_columns(muscle_names)], act[:1]])
+        if wrench is not None:
+            wrench = np.concatenate([wrench[:-1], mirror_wrench(wrench[:-1], wrench_bodies), wrench[:1]])
         n, dur = len(q), 2.0 * dur
     tx = [c.removeprefix("q_") for c in model.coordinates.names].index("pelvis_tx")
     stride = q[-1, tx] - q[0, tx] if n > 1 else 0.0
@@ -440,6 +609,9 @@ def motion_from_solution(solution, model, cycles=1, settings=None):
     if act is not None:
         meta["activation"] = np.concatenate([act[:-1]] * len(blocks[:-1]) + [act[-1:]]) if n > 1 else act
         meta["muscle_names"] = muscle_names
+    if wrench is not None and len(wrench) == n:
+        meta["wrench"] = np.concatenate([wrench[:-1]] * len(blocks[:-1]) + [wrench[-1:]]) if n > 1 else wrench
+        meta["wrench_bodies"] = wrench_bodies
     return q_all, np.arange(len(q_all)) * h, meta
 
 
@@ -476,12 +648,18 @@ class Viewer:
     activation : array-like, optional
         Muscle activations ``(frames, len(muscles))`` in ``[0, 1]`` that colour the lines
         (grey-blue at 0, red at 1); without them the lines are uniform.
+    wrench, wrench_bodies : array-like and list of str, optional
+        Contact force and moment about the body origins ``(frames, bodies, 6)`` in body weights and the contact bodies
+        (``meta["wrench"]`` of :func:`motion_from_solution`). With them one green arrow per foot shows the ground
+        reaction force, from the centre of pressure (:func:`foot_forces`), hidden while the foot is unloaded.
+    force_scale : float, optional
+        Arrow length in metres per body weight. Default 0.4.
 
     Notes
     -----
     Controls: play/pause, playback speed, frame slider, camera presets (side,
-    front, top, iso), a lock-pelvis switch and a switch for the contact spheres
-    (blue; red while they penetrate the ground); the camera can always be orbited
+    front, top, iso), a lock-pelvis switch and switches for the contact spheres
+    (blue; red while they penetrate the ground), the muscles and the force vectors; the camera can always be orbited
     with the mouse.
     """
 
@@ -489,10 +667,12 @@ class Viewer:
     MUSCLE_ACTIVE = np.array([225.0, 35.0, 35.0])       # activation 1
     SPHERE_FREE = (70, 130, 220)       # contact sphere above the ground
     SPHERE_TOUCH = (230, 70, 60)       # sphere penetrating the ground
+    FORCE_COLOR = (80, 215, 110)       # ground reaction force arrows
+    FORCE_SCALE = 0.4                  # metres of arrow per body weight
     PRESETS = {"side": (0.0, 0.9, 3.5), "front": (3.5, 0.9, 0.0), "top": (0.0, 4.5, 0.01), "iso": (2.5, 1.6, 2.5)}
 
     def __init__(self, model, q, times, meshes=None, port=8080, loop=True, title="biosym",
-                 muscles=None, activation=None):
+                 muscles=None, activation=None, wrench=None, wrench_bodies=None, force_scale=0.4):
         import viser
 
         self.times = np.asarray(times, dtype=float)
@@ -544,6 +724,12 @@ class Viewer:
             self._muscle_handle = self.server.scene.add_line_segments(
                 "/muscles", points=np.zeros((len(self._muscle_ends), 2, 3), np.float32),
                 colors=(150, 160, 205), thickness=2.0, thickness_units="screen")
+        self._feet = None
+        self.force_scale = float(force_scale)
+        if wrench is not None and wrench_bodies is not None and all(b in self.index for b in wrench_bodies) \
+                and len(wrench) == self.n:
+            self._feet = foot_forces(wrench, self.p[:, [self.index[b] for b in wrench_bodies]], list(wrench_bodies))
+            self._force_handle = None
         self._bones = None
         if not self._meshes:
             from biosym.results.data import _body_parents
@@ -559,6 +745,7 @@ class Viewer:
             self.lock = self.server.gui.add_checkbox("Lock pelvis", True)
             self.show_spheres = self.server.gui.add_checkbox("Contact spheres", True)
             self.show_muscles = self.server.gui.add_checkbox("Muscles", self._muscle_ends is not None)
+            self.show_forces = self.server.gui.add_checkbox("Force vectors", self._feet is not None)
             self._camera = self.server.gui.add_button_group("Camera", tuple(self.PRESETS))
 
         @self._camera.on_click
@@ -605,9 +792,25 @@ class Viewer:
                 rgb = (1.0 - a[:, None]) * self.MUSCLE_REST + a[:, None] * self.MUSCLE_ACTIVE
                 self._muscle_handle.points = world[self._muscle_ends].astype(np.float32)
                 self._muscle_handle.colors = np.repeat(rgb[self._segment_muscle][:, None, :], 2, axis=1).astype(np.uint8)
+        if self._feet is not None:
+            self._show_forces(k, d)
         if self._bones:
             seg = np.array([[self.p[k, a] - d, self.p[k, b] - d] for a, b in self._bones], dtype=np.float32)
             self.server.scene.add_line_segments("/stick", points=seg, colors=(60, 60, 60), thickness=3.0, thickness_units="screen")
+
+    def _show_forces(self, k, d):
+        """Draw the foot force arrows of frame ``k`` (one mesh, replaced under the same name; hidden when unloaded)."""
+        feet = self._feet
+        on = bool(self.show_forces.value) and bool(feet["visible"][k].any())
+        if not on:
+            if self._force_handle is not None:
+                self._force_handle.visible = False
+            return
+        vec = feet["force"][k] * self.force_scale * feet["visible"][k][:, None]
+        vertices, faces = arrow_mesh(feet["origin"][k] - d, vec)
+        self._force_handle = self.server.scene.add_mesh_simple(
+            "/forces", vertices=vertices.astype(np.float32), faces=faces.astype(np.uint32), color=self.FORCE_COLOR,
+            side="double", flat_shading=False)
 
     def serve(self):
         """Run the playback loop until interrupted."""
@@ -696,7 +899,7 @@ def save_still(model, q, path, meshes=None, frame=0, views=("side", "front", "to
 
 
 def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym",
-                  settings=None, open_browser=True):
+                  settings=None, open_browser=True, force_vectors=True, force_scale=0.4):
     """
     Open the viewer on a solved problem.
 
@@ -718,6 +921,11 @@ def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block
         The problem settings saved with the result; a half-cycle problem is expanded to the full cycle.
     open_browser : bool, optional
         Open the viewer's page in the default browser, as the optimisation dashboard does. Default True.
+    force_vectors : bool, optional
+        Draw the ground reaction force of each foot as an arrow when the model has an implicit contact law (a switch in
+        the panel); skipped silently otherwise. Default True.
+    force_scale : float, optional
+        Arrow length in metres per body weight. Default 0.4.
 
     Returns
     -------
@@ -729,7 +937,9 @@ def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block
     meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
     muscles = muscle_paths(model.osim_file) if getattr(model, "osim_file", None) else None
     viewer = Viewer(model, q, t, meshes, port=port, title=title, muscles=muscles,
-                    activation=meta.get("activation"))
+                    activation=meta.get("activation"),
+                    wrench=meta.get("wrench") if force_vectors else None, wrench_bodies=meta.get("wrench_bodies"),
+                    force_scale=force_scale)
     print(f"Viewer at http://localhost:{port}" + ("" if meshes else "  (no geometry found: stick figure)"))
     if open_browser:
         import webbrowser
@@ -755,6 +965,7 @@ def main(argv=None):
     ap.add_argument("--cycles", type=int, default=3)
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--no-browser", action="store_true", help="do not open the viewer in the browser")
+    ap.add_argument("--no-force-vectors", action="store_true", help="do not draw the ground reaction force arrows")
     ap.add_argument("--still", help="write a PNG of one frame instead of serving the viewer")
     ap.add_argument("--frame", type=int, default=0, help="frame of --still")
     args = ap.parse_args(argv)
@@ -764,7 +975,7 @@ def main(argv=None):
     with open(args.result, "rb") as f:
         saved = pickle.load(f)
     # the forward kinematics stays unbuilt (lazy): the viewer uses the numeric BodyKinematics
-    model = BiosymModel(args.model or saved[2]["settings"]["model"], compile_eom=False)
+    model = BiosymModel(args.model or saved[2]["settings"]["model"], compile_eom=False, fit_muscle_paths=False)
     if args.still:
         q, _, _ = motion_from_solution(saved[0], model, args.cycles, saved[2])
         folder = find_geometry_dir(getattr(model, "osim_file", None), args.geometry)
@@ -772,7 +983,8 @@ def main(argv=None):
         print("wrote", save_still(model, q, args.still, meshes, args.frame))
         return
     view_solution(model, saved[0], cycles=args.cycles, geometry_dir=args.geometry,
-                  port=args.port, title=Path(args.result).stem, settings=saved[2], open_browser=not args.no_browser)
+                  port=args.port, title=Path(args.result).stem, settings=saved[2], open_browser=not args.no_browser,
+                  force_vectors=not args.no_force_vectors)
 
 
 if __name__ == "__main__":
