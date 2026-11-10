@@ -7,14 +7,16 @@ API Reference
 This is the API Reference for ``biosym``.
 
 .. toctree::
-   :maxdepth: 3
+   :maxdepth: 2
    :caption: API Documentation
    :titlesonly:
 
    model
+   joints
+   actuators
+   contact
    ocp
-   objectives  
+   objectives
    constraints
+   results
    utils
-   visualization
-

@@ -1,17 +1,65 @@
 Constraints
 ===========
 
-Constraint definitions for optimal control problems in biosym.
+Constraint definitions for optimal control problems.
 
-.. toctree::
-   :maxdepth: 2
-   :titlesonly:
+.. automodule:: biosym.constraints.base_constraint
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
-   constraints/overview
-   constraints/actuators
-   constraints/adaptive_h
-   constraints/discretization
-   constraints/dynamics
-   constraints/ground_contact
-   constraints/periodicity
-   constraints/speed
+.. automodule:: biosym.constraints.adaptive_h
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.discretization
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.dynamics
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.periodicity
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.speed
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.contact_share
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.com_height
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.bilateral_symmetry
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.hip_height
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.horizontal_spacing
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.constraints.no_slip
+   :members:
+   :undoc-members:
+   :show-inheritance:
+

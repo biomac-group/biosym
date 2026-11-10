@@ -1,0 +1,7 @@
+# name | github url | description
+# Two of the projects live in one repository (biomac-group/biosym-projects). On the remote branch main only
+# dorschky2019/ (and the top-level README) is pushed; 3d_simulations/ is untracked locally,
+# so their folder URLs do not exist yet. Folder URLs below are therefore only given where the folder is on GitHub.
+dorschky2019 | https://github.com/biomac-group/biosym-projects/tree/main/dorschky2019 | Gait kinematics and kinetics from IMU data by optimal control of a planar muscle-driven model (reproduction of Dorschky et al. 2019).
+3d_simulations | NONE (repo: https://github.com/biomac-group/biosym-projects, folder not pushed yet) | Predictive 3D walking and running with the muscle-driven SIPP runmad model and a learned state prior.
+realistic_treadmill_sim | https://github.com/biomac-group/realistic_treadmill_sim | Realistic treadmill controller (treadmill speed from GRFs) and its use in optimal control gait simulations; own repository.

@@ -60,25 +60,46 @@ with (DOCS_DIR / "CHANGELOG.md").open("w+") as f:
 DOWNLOADS_DIR = DOCS_DIR / "_generated_downloads"
 DOWNLOADS_DIR.mkdir(exist_ok=True)
 
+MODELS_SRC = ROOT_DIR / "tests" / "models"
+SIPP_SRC = DOCS_DIR / "_models" / "sipp_runmad"
+
+
+def _bundle(folder, names, prefix=""):
+    """Return (path, archive name) pairs for the files ``names`` of ``folder``."""
+    return [(folder / n, prefix + n) for n in names]
+
+
+# archive name -> list of (source path, path inside the archive); files are zipped flat unless the name has a folder
 MODEL_BUNDLES = {
-    "gait2d.zip": [
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d.yaml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d_actuators.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d_ground_contact.xml",
-    ],
-    "gait2d_huntcrossley.zip": [
-        ROOT_DIR / "tests" / "models" / "gait2d_huntcrossley" / "gait2d_huntcrossley.yaml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d_huntcrossley" / "gait2d_actuators.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d_huntcrossley" / "gait2d_ground_contact_huntcrossley.xml",
-    ],
+    "gait2d.zip": _bundle(
+        MODELS_SRC / "gait2d",
+        ["gait2d.yaml", "gait2d.xml", "gait2d_actuators.xml", "gait2d_ground_contact.xml"],
+    ),
+    "gait2d_huntcrossley.zip": _bundle(
+        MODELS_SRC / "gait2d_huntcrossley",
+        ["gait2d_huntcrossley.yaml", "gait2d.xml", "gait2d_actuators.xml", "gait2d_ground_contact_huntcrossley.xml"],
+    ),
+    "gait2d_torque.zip": _bundle(
+        MODELS_SRC / "gait2d_torque",
+        ["gait2d_torque.yaml", "gait2d_torque.xml", "gait2d_actuators.xml", "gait2d_contact.xml"],
+    ),
+    "pendulum.zip": _bundle(MODELS_SRC, ["pendulum.xml", "pendulum_3d.xml"]),
+    "gait3d_pelvis213.zip": _bundle(MODELS_SRC, ["gait3d_pelvis213.osim"]),
+    "sipp_runmad.zip": _bundle(
+        SIPP_SRC,
+        [
+            "sipp_runmad.yaml",
+            "sipp_runmad.osim",
+            "contact_implicit.xml",
+        ],
+    )
+    + [(f, f"Geometry/{f.name}") for f in sorted((SIPP_SRC / "Geometry").glob("*.vtp"))],
 }
 
 for archive_name, files in MODEL_BUNDLES.items():
     with zipfile.ZipFile(DOWNLOADS_DIR / archive_name, "w", zipfile.ZIP_DEFLATED) as archive:
-        for file_path in files:
-            archive.write(file_path, arcname=file_path.name)
+        for file_path, arcname in files:
+            archive.write(file_path, arcname=arcname)
 
 # -- General configuration ---------------------------------------------------
 
@@ -102,6 +123,13 @@ if not ON_RTD:
 
 autodoc_mock_imports = []
 if ON_RTD:
+    # Annotations such as `np.ndarray | None` or `str | pd.DataFrame` are evaluated at import; a mocked class must support `|`.
+    import importlib
+
+    _autodoc_mock = importlib.import_module("sphinx.ext.autodoc.mock")   # `from sphinx.ext.autodoc import mock` is a function
+
+    _autodoc_mock._MockObject.__or__ = lambda self, other: self
+    _autodoc_mock._MockObject.__ror__ = lambda self, other: self
     autodoc_mock_imports = [
         "absl",
         "absl.logging",
@@ -118,7 +146,14 @@ if ON_RTD:
         "matplotlib.pyplot",
         "numpy",
         "numpy.linalg",
+        "opensim",
         "pandas",
+        "plotly",
+        "scipy",
+        "scipy.optimize",
+        "scipy.signal",
+        "viser",
+        "bpy",
         "sympy",
         "sympy.physics",
         "sympy.physics.mechanics",
@@ -177,6 +212,7 @@ add_function_parentheses = False
 #
 # Activate the theme.
 html_theme = "pydata_sphinx_theme"
+html_title = f"{project} {release}"   # header and tab title without the trailing "documentation"
 html_theme_options = {
     "github_url": URL,
     "show_prev_next": False,
@@ -185,7 +221,8 @@ html_theme_options = {
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-# html_static_path = ["_static"]
+html_static_path = ["_static"]
+html_css_files = ["landing.css"]
 
 # -- Options for extensions --------------------------------------------------
 # Intersphinx
@@ -219,20 +256,29 @@ if USE_COMMITTED_GALLERY:
     gallery_doc_module = ()
 
 # Sphinx Gallary
+from sphinx_gallery.sorting import ExplicitOrder, FileNameSortKey
+
 sphinx_gallery_conf = {
+    # Four groups (examples/<group>/README.rst gives each header), each with its own page and sidebar entry.
     "examples_dirs": ["../examples"],
     "gallery_dirs": ["./auto_examples"],
+    "subsection_order": ExplicitOrder(
+        ["../examples/basic", "../examples/simulations_3d", "../examples/advanced", "../examples/projects"]
+    ),
+    "nested_sections": True,
+    "within_subsection_order": FileNameSortKey,  # numeric prefixes 01_, 02_, ... define the order
     "reference_url": gallery_reference_url,
     # 'default_thumb_file': 'fig/logo.png',
     "backreferences_dir": "modules/generated/backreferences",
     "doc_module": gallery_doc_module,
     "filename_pattern": re.escape(os.sep),
-    # Keep the command-line solver runner separate from the narrative tutorial.
-    "ignore_pattern": r"(?:__init__|script_walking)\.py$",
+    # Skip package markers, the command-line solver runner and generated results.
+    "ignore_pattern": r"(?:__init__|script_walking)\.py$|[/\\]run\.py$|[/\\]_results[/\\]",
     "plot_gallery": not USE_COMMITTED_GALLERY,
     "remove_config_comments": True,
     "show_memory": True,
     "matplotlib_animations": (True, "html5"),
+    # Thumbnails come from sphinx_gallery_thumbnail_number / sphinx_gallery_thumbnail_path set in each example.
 }
 
 
