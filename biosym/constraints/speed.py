@@ -10,7 +10,7 @@ from biosym.constraints.base_constraint import BaseConstraint
 # any constraint needs to be named Constraint, otherwise it will not be found by the OCP class
 class Constraint(BaseConstraint):
     """
-    Base class for speed constraints in the biosym package.
+    The mean velocity of the forward coordinate (``pelvis_tx``) equals the global variable ``speed``.
     """
 
     #: Coordinate whose average velocity *is* the travel speed, tried in order.

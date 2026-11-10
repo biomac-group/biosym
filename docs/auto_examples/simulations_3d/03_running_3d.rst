@@ -27,7 +27,7 @@ The second half of the stride is the mirror image of the first.
 
 The solve takes 10 to 20 minutes on a desktop PC, so the documentation shows the stored result of an earlier run.
 
-.. GENERATED FROM PYTHON SOURCE LINES 11-24
+.. GENERATED FROM PYTHON SOURCE LINES 11-23
 
 .. code-block:: Python
 
@@ -37,7 +37,6 @@ The solve takes 10 to 20 minutes on a desktop PC, so the documentation shows the
     import numpy as np
 
     from biosym.ocp.collocation import Collocation
-    from biosym.ocp.utils.speed import config_with_speed
     from biosym.results.summary import load_summary, save_summary, summarize_solution
     from biosym.utils.paths import find_repo_root
 
@@ -51,20 +50,20 @@ The solve takes 10 to 20 minutes on a desktop PC, so the documentation shows the
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 26-36
+.. GENERATED FROM PYTHON SOURCE LINES 25-35
 
 Solve
 -----
-``config_with_speed`` sets the speed and the matching stride duration in a copy of the setup file. The solve looks
+The speed (3.5 m/s) and the half-cycle duration bounds are set in ``examples/running3d.yaml``. The solve looks
 like this:
 
 .. code-block:: python
 
-   running = Collocation(config_with_speed("examples/running3d.yaml", speed=3.5))
+   running = Collocation("examples/running3d.yaml")
    summary = summarize_solution(running, running.solve())
    save_summary(summary, "examples/_results/running_3d_summary.pkl")
 
-.. GENERATED FROM PYTHON SOURCE LINES 36-38
+.. GENERATED FROM PYTHON SOURCE LINES 35-37
 
 .. code-block:: Python
    :dedent: 1
@@ -78,7 +77,7 @@ like this:
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 45-67
+.. GENERATED FROM PYTHON SOURCE LINES 44-66
 
 Result
 ------
@@ -103,7 +102,7 @@ of a stride is not fixed in the simulation, so the whole stride is shifted in ti
 that fits the vertical force best to the measured force. The shift is printed below the plot. The knee is shown as
 flexion, so up means more bent.
 
-.. GENERATED FROM PYTHON SOURCE LINES 67-105
+.. GENERATED FROM PYTHON SOURCE LINES 66-104
 
 .. code-block:: Python
 
@@ -166,7 +165,7 @@ flexion, so up means more bent.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.280 seconds)
+   **Total running time of the script:** (0 minutes 0.247 seconds)
 
 
 .. _sphx_glr_download_auto_examples_simulations_3d_03_running_3d.py:

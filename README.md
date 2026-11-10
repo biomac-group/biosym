@@ -33,7 +33,7 @@ uv sync --group dev          # add --extra render for the Blender rendering
 ### Optional: HSL linear solvers
 
 IPOPT defaults to MUMPS, but the HSL solvers (MA27/MA57/MA77/MA86/MA97) are
-typically much faster on collocation problems. HSL is licensed separately and
+typically a bit faster on collocation problems. HSL is licensed separately and
 free for academic use (https://licences.stfc.ac.uk/product/coin-hsl). IPOPT
 loads it at runtime, so neither IPOPT nor `cyipopt` needs to be rebuilt.
 
@@ -118,16 +118,7 @@ biosym-view result.pkl    # --no-browser, --port, --cycles, --still frame.png
 ```
 
 ## Near-term roadmap
-We are actively developing biosym and welcome contributions from the community. Currently, we work on making it easier to install and use, which also means that some structural changes should be expected. Contact us if you want to contribute or have suggestions for improvements.
-
-Additionally, here is what to expect from biosym in the near future:
-
-1. Deep learning integration.
-2. Differentiability with respect to musculoskeletal model parameters.
-3. 3D-ready optimal control simulations.
-4. Continued documentation improvements.
-
-Follow our group's [LinkedIn page](https://www.linkedin.com/company/fau-biomac-group/) for updates on new features and releases.
+Our plans for the next versions are outlined in [ROADMAP.md](ROADMAP.md). Finished work goes into `CHANGELOG.md`, not here.
 
 ## Citation
 If you use biosym in academic work, please cite it as software:

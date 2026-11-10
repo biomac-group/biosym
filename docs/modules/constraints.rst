@@ -3,63 +3,145 @@ Constraints
 
 Constraint definitions for optimal control problems.
 
-.. automodule:: biosym.constraints.base_constraint
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Each section below names a constraint as it is written in a setup file (``name: periodicity``). The arguments go under
+``args`` of that entry.
 
-.. automodule:: biosym.constraints.adaptive_h
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Base Class
+----------
 
-.. automodule:: biosym.constraints.discretization
+.. autoclass:: biosym.constraints.base_constraint.BaseConstraint
    :members:
-   :undoc-members:
-   :show-inheritance:
+   :no-index:
 
-.. automodule:: biosym.constraints.dynamics
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Dynamics
+--------
 
-.. automodule:: biosym.constraints.periodicity
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: dynamics``.
 
-.. automodule:: biosym.constraints.speed
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.constraints.dynamics.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 
-.. automodule:: biosym.constraints.contact_share
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Discretization
+--------------
 
-.. automodule:: biosym.constraints.com_height
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: discretization``.
 
-.. automodule:: biosym.constraints.bilateral_symmetry
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.constraints.discretization.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 
-.. automodule:: biosym.constraints.hip_height
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Periodicity
+-----------
 
-.. automodule:: biosym.constraints.horizontal_spacing
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: periodicity``.
 
-.. automodule:: biosym.constraints.no_slip
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.constraints.periodicity.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Speed
+-----
+
+In a setup file: ``name: speed``.
+
+.. autoclass:: biosym.constraints.speed.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Adaptive Step Size
+------------------
+
+In a setup file: ``name: adaptive_h``.
+
+.. autoclass:: biosym.constraints.adaptive_h.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Contact Share
+-------------
+
+In a setup file: ``name: contact_share``.
+
+.. autoclass:: biosym.constraints.contact_share.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+COM Height
+----------
+
+In a setup file: ``name: com_height``.
+
+.. autoclass:: biosym.constraints.com_height.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Bilateral Symmetry
+------------------
+
+In a setup file: ``name: bilateral_symmetry``.
+
+.. autoclass:: biosym.constraints.bilateral_symmetry.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Hip Height
+----------
+
+In a setup file: ``name: hip_height``.
+
+.. autoclass:: biosym.constraints.hip_height.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Horizontal Spacing
+------------------
+
+In a setup file: ``name: horizontal_spacing``.
+
+.. autoclass:: biosym.constraints.horizontal_spacing.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+No Slip
+-------
+
+In a setup file: ``name: no_slip``.
+
+.. autoclass:: biosym.constraints.no_slip.Constraint
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 

@@ -10,14 +10,19 @@ from biosym.objectives.base_objective import BaseObjective
 
 class Objective(BaseObjective):
     """
-    Objective term for minimizing torques.
+    Joint torques: the mean over the nodes of the torques raised to ``exponent`` (default 2), scaled by
+    ``tau_scale`` (default: body weight times a characteristic length).
     """
 
     def __init__(self, model, settings, **kwargs):
         """
-        Initialize the BaseObjective class with a model and settings.
+        Set up the term from the model and the settings.
+
         :param model: biosym model object representing the system to be controlled.
         :param settings: Dictionary containing settings for the objective function.
+        :param tau_scale: Torque that divides the torques. Default: body weight times a characteristic length.
+        :param exponent: Exponent of the torques. Default 2.
+        :param speedweighting: Divide the cost by ``speed`` to the power of ``exponent``. Default False.
         """
         self.model = model
         self.settings = settings

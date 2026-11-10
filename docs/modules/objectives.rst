@@ -9,78 +9,181 @@ name without the suffix: ``biosym.objectives.effort`` is ``biosym.objectives.eff
 (:mod:`biosym.objectives.state_prior_term`) is additionally available as
 ``biomechprior`` and ``biomechpriorvae``.
 
-.. automodule:: biosym.objectives.base_objective
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Each section below names a term as it is written in a setup file (``name: effort_term``). The arguments of the term go
+under ``args`` of that entry.
 
-.. automodule:: biosym.objectives.acceleration_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Base Class
+----------
 
-.. automodule:: biosym.objectives.effort_term
+.. autoclass:: biosym.objectives.base_objective.BaseObjective
    :members:
-   :undoc-members:
-   :show-inheritance:
+   :no-index:
 
-.. automodule:: biosym.objectives.jerk_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Effort Term
+-----------
 
-.. automodule:: biosym.objectives.torque_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: effort_term``.
 
-.. automodule:: biosym.objectives.track_angles
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.objectives.effort_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 
-.. automodule:: biosym.objectives.track_grf
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Torque Term
+-----------
 
-.. automodule:: biosym.objectives.track_markers
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: torque_term``.
 
-.. automodule:: biosym.objectives.manipulability_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.objectives.torque_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 
-.. automodule:: biosym.objectives.joint_limit_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Acceleration Term
+-----------------
 
-.. automodule:: biosym.objectives.positive_work_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: acceleration_term``.
 
-.. automodule:: biosym.objectives.state_prior_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.objectives.acceleration_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 
-.. automodule:: biosym.objectives.cot_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+Jerk Term
+---------
 
-.. automodule:: biosym.objectives.metabolic_cost_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+In a setup file: ``name: jerk_term``.
 
-.. automodule:: biosym.objectives.heelstrike_variance_term
-   :members:
-   :undoc-members:
-   :show-inheritance:
+.. autoclass:: biosym.objectives.jerk_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Joint Limit Term
+----------------
+
+In a setup file: ``name: joint_limit_term``.
+
+.. autoclass:: biosym.objectives.joint_limit_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Manipulability Term
+-------------------
+
+In a setup file: ``name: manipulability_term``.
+
+.. autoclass:: biosym.objectives.manipulability_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Positive Work Term
+------------------
+
+In a setup file: ``name: positive_work_term``.
+
+.. autoclass:: biosym.objectives.positive_work_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+CoT Term
+--------
+
+In a setup file: ``name: cot_term``.
+
+.. autoclass:: biosym.objectives.cot_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Metabolic Cost Term
+-------------------
+
+In a setup file: ``name: metabolic_cost_term``.
+
+.. autoclass:: biosym.objectives.metabolic_cost_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Heelstrike Variance Term
+------------------------
+
+In a setup file: ``name: heelstrike_variance_term``.
+
+.. autoclass:: biosym.objectives.heelstrike_variance_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+State Prior Term
+----------------
+
+In a setup file: ``name: state_prior_term``.
+
+.. autoclass:: biosym.objectives.state_prior_term.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Track Angles
+------------
+
+In a setup file: ``name: track_angles``.
+
+.. autoclass:: biosym.objectives.track_angles.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Track Markers
+-------------
+
+In a setup file: ``name: track_markers``.
+
+.. autoclass:: biosym.objectives.track_markers.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
+
+Track GRF
+---------
+
+In a setup file: ``name: track_grf``.
+
+.. autoclass:: biosym.objectives.track_grf.Objective
+   :class-doc-from: both
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
+   :no-index:
 

@@ -253,22 +253,6 @@
    "name": "ndarray"
   }
  ],
- "config_with_speed": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "biosym.ocp.utils.speed",
-   "module_short": "biosym.ocp.utils.speed",
-   "name": "config_with_speed"
-  }
- ],
  "errors": [
   {
    "is_class": false,

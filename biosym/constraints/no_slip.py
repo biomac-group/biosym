@@ -12,7 +12,8 @@ class Constraint(BaseConstraint):
     """
     Constraint forbidding loaded contacts from sliding.
 
-    ----------------
+    WHY THIS EXISTS
+    ---------------
     Nothing in a predictive problem charges for slip: friction dissipates
     energy, but that is not actuator effort or work, so a gait in which a foot
     skates along the ground at the friction limit can be the cheapest one.
@@ -21,7 +22,7 @@ class Constraint(BaseConstraint):
     while it carried load.
 
     The friction law alone cannot express this. Its coefficients bound the
-    force ratio |F_t|/F_n, they do not forbid slip, and raising them changes
+    force ratio ``|F_t|/F_n``, they do not forbid slip, and raising them changes
     the physics (the foot may then push sideways harder) instead of stating
     the behaviour. This constraint leaves the contact physics untouched and
     removes the sliding solutions from the feasible set.

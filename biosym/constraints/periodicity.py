@@ -13,7 +13,9 @@ from biosym.constraints.base_constraint import BaseConstraint
 # any constraint needs to be named Constraint, otherwise it will not be found by the OCP class
 class Constraint(BaseConstraint):
     """
-    Base class for periodicity constraints in the biosym package.
+    Closes the cycle: the extra last node equals the first node. With ``symmetry: true`` it equals the left/right mirror
+    image of the first node (a half cycle). ``exclude`` lists states that are left free, for example the forward
+    translation of the pelvis.
     """
 
     def __init__(self, model, settings, args):

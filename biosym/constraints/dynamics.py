@@ -11,11 +11,11 @@ from biosym.constraints.base_constraint import BaseConstraint
 # any constraint needs to be named Constraint, otherwise it will not be found by the OCP class
 class Constraint(BaseConstraint):
     """
-    Base class for dynamics constraints in the biosym package.
+    Equations of motion at every node: the joint torques needed for the accelerations (RNEA) equal the actuator
+    torques plus the contact forces. The acceleration is the backward difference of the joint velocities.
 
-    This class provides a template for implementing specific dynamics constraints.
-    It includes methods for evaluating the constraint function, computing the Jacobian,
-    and retrieving information about the constraint.
+    With a ``periodicity`` constraint, node 0 uses the (mirrored) last node as its predecessor. The actuator and contact
+    constraints of the model are part of this constraint.
     """
 
     def __init__(self, model, settings, args):

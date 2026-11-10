@@ -15,7 +15,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from biosym.ocp.collocation import Collocation
-from biosym.ocp.utils.speed import config_with_speed
 from biosym.results.summary import load_summary, save_summary, summarize_solution
 from biosym.utils.paths import find_repo_root
 
@@ -25,19 +24,19 @@ RESULTS = os.path.join(ROOT, "examples", "_results")
 # %%
 # Solve
 # -----
-# ``config_with_speed`` sets the speed and the matching stride duration in a copy of the setup file. The solve looks
+# The speed (3.5 m/s) and the half-cycle duration bounds are set in ``examples/running3d.yaml``. The solve looks
 # like this:
 #
 # .. code-block:: python
 #
-#    running = Collocation(config_with_speed("examples/running3d.yaml", speed=3.5))
+#    running = Collocation("examples/running3d.yaml")
 #    summary = summarize_solution(running, running.solve())
 #    save_summary(summary, "examples/_results/running_3d_summary.pkl")
 
 # sphinx_gallery_start_ignore
 if os.environ.get("BIOSYM_EXAMPLE_FULL") == "1":
     os.chdir(ROOT)  # paths inside the YAML files are relative to the repository root
-    running = Collocation(config_with_speed(os.path.join(ROOT, "examples", "running3d.yaml"), speed=3.5))
+    running = Collocation(os.path.join(ROOT, "examples", "running3d.yaml"))
     save_summary(summarize_solution(running, running.solve()), os.path.join(RESULTS, "running_3d_summary.pkl"))
 # sphinx_gallery_end_ignore
 

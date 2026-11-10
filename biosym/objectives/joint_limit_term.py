@@ -45,7 +45,7 @@ class Objective(BaseObjective):
         Coordinate names to penalise. Defaults to every coordinate with a
         finite range.
     exclude : list of str, optional
-        Coordinate names to leave out, with or without the "q_" prefix.
+        Coordinate names to leave out, with or without the ``q_`` prefix.
         Useful for the floating-base coordinates, whose bounds are numerical
         rather than anatomical.
     """

@@ -13,7 +13,8 @@ class Constraint(BaseConstraint):
     Constraint keeping the height of a body origin (by default the hip joint)
     inside a band [min_height, max_height].
 
-    ----------------
+    WHY A BAND
+    ----------
     A torque-driven model minimising effort has no preference for the crouched
     posture real small mammals use: it either collapses onto passive supports
     or stands on straight, stilt-like limbs. Hip height is the posture
@@ -30,6 +31,7 @@ class Constraint(BaseConstraint):
     decide where between effort and the target the posture lands. A band has
     nothing to tune, and its width is the uncertainty of the estimate.
 
+    WHAT IS MEASURED
     ----------------
     The vertical position of the ORIGIN of `body` in the ground frame, from the
     model's forward kinematics (run["FK"]). In an OpenSim-derived model a

@@ -201,6 +201,7 @@ if ON_RTD:
 # this is needed for some reason...
 # see https://github.com/numpy/numpydoc/issues/69
 numpydoc_class_members_toctree = False
+numpydoc_show_class_members = False   # no table of methods under every class
 napoleon_numpy_docstring = True
 napoleon_google_docstring = False
 

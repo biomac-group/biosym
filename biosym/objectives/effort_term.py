@@ -10,12 +10,14 @@ from biosym.objectives.base_objective import BaseObjective
 
 class Objective(BaseObjective):
     """
-    Objective term for minimizing torques.
+    Effort of the actuators: the weighted mean over the nodes of the actuator controls (muscle activations, or the
+    controls of torque actuators) raised to ``exponent``. ``weighting`` sets how the actuators are weighted.
     """
 
     def __init__(self, model, settings, **kwargs):
         """
-        Initialize the BaseObjective class with a model and settings.
+        Set up the term from the model and the settings.
+
         :param model: biosym model object representing the system to be controlled.
         :param settings: Dictionary containing settings for the objective function.
         :param weighting: how the actuators are weighted in the mean over
@@ -30,7 +32,7 @@ class Objective(BaseObjective):
                 much per unit of control as a large one.
             "strength"
                 each actuator by its strength: optimal_force for
-                CoordinateActuator, fmax for muscles, max(|min|, |max|) for
+                CoordinateActuator, fmax for muscles, ``max(abs(min), abs(max))`` for
                 actuators whose control is the torque itself
                 (TorqueActuator). The torque-model analogue of
                 "volumeweighted": strength ~ PCSA * moment arm and volume ~
@@ -52,13 +54,13 @@ class Objective(BaseObjective):
             term (still bounded).
         :param normalize: bool, default False (opt-in). When True the term is
             reported as a generalized mean of the controls instead of a mean
-            of their powers:
+            of their powers::
 
                 J = ( sum_k sum_a w_a |u_a,k|^p / n ) ^ (1/p) / u_ref
 
             i.e. the "effective fraction of strength" the actuators work at.
-            This keeps the value of order |u| whatever the exponent p (raw
-            |u|^p is 1e-4..1e-6 for |u| ~ 0.01..0.05 and p = 3), so it is
+            This keeps the value of order ``|u|`` whatever the exponent p (raw
+            ``|u|^p`` is 1e-4..1e-6 for ``|u|`` ~ 0.01..0.05 and p = 3), so it is
             O(0.01..1) without an obj_scaling_factor, and changing p no longer
             changes the magnitude of the objective by orders. For an effort-only
             objective the optimum is identical (x -> x^(1/p) is monotonic); in a

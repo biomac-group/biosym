@@ -37,7 +37,6 @@ from biosym.objectives.base_objective import BaseObjective
 from biosym.ocp.collocation import Collocation
 from biosym.ocp.utils.initial_guess import _with_contact_states
 from biosym.ocp.utils.prior_guess import coordinate_names, equilibrate_muscles
-from biosym.ocp.utils.speed import config_with_speed
 from biosym.ocp.utils.vectorize import states_dict_to_x
 from biosym.results.summary import load_summary, plot_summary, save_summary, summarize_solution
 from biosym.utils import states as biosym_states
@@ -209,11 +208,10 @@ def running_config():
 
     It starts from the 3.5 m/s result of that example if it is stored, otherwise from the standing result.
     """
-    path = config_with_speed(os.path.join(ROOT, "examples", "running3d.yaml"), speed=SPEED,
-                             out_path=os.path.join(FILES, "running.yaml"))
-    with open(path) as file:
+    with open(os.path.join(ROOT, "examples", "running3d.yaml")) as file:
         config = yaml.safe_load(file)
     run = config["collocation"]
+    run["bounds"]["speed"] = SPEED
     run["settings"]["output"]["file"] = RUNNING_SOLUTION
     run["settings"]["max_iter"] = MAX_ITER
     run["bounds"]["dur"] = [0.15, 0.4]   # a faster stride has a shorter half cycle
