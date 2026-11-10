@@ -62,17 +62,25 @@ print("Dynamics output shape with batching:", dynamics_output.shape)
 
 ###############################################################################
 # Performance of batching (optional)
-# -------------------------
+# ----------------------------------
 # Check if jax finds a GPU
 
 print("Available devices:", jax.devices())
 start_time = time.time()
 dynamics_output = dynamics_fn(states_, model.default_constants)
 end_time = time.time()
-print(f"Computed dynamics for batch of size {batch_size} in {end_time - start_time:.4f} seconds")
+time_batched = end_time - start_time
+print(f"Computed dynamics for batch of size {batch_size} in {time_batched:.4f} seconds")
 
 start_time = time.time()
 for i in range(batch_size):
     dynamics_output_single = model.run["kane"](states_[i], model.default_constants)
 end_time = time.time()
-print(f"Computed dynamics for batch of size {batch_size} without batching in {end_time - start_time:.4f} seconds")
+time_loop = end_time - start_time
+print(f"Computed dynamics for batch of size {batch_size} without batching in {time_loop:.4f} seconds")
+
+# Compare both timings in a plot
+plt.bar(["python loop", "jax.vmap"], [time_loop, time_batched], color=["tab:gray", "tab:blue"])
+plt.yscale("log")
+plt.ylabel(f"time for {batch_size} evaluations [s]")
+plt.show()

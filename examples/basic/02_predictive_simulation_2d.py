@@ -1,9 +1,10 @@
 """
-Predictive Gait Simulation in 2D
-=============================
+Gait 2D
+=======
 
 This is a recreation of "gait2d", or 2D gait simulations in general
 """
+# sphinx_gallery_thumbnail_path = '_static/videos/walking_2d.png'
 import numpy as np
 import matplotlib.pyplot as plt
 import time
@@ -42,12 +43,12 @@ print(f"Model has {model.n_states} states and {model.n_constants} constants")
 # 
 # Here's an example of what a standing2d.yaml for defining a 2D standing optimal control problem might look like:
 # Key elements: 
-# collocation: (The collocation method and settings)
-# settings: (Model file, number of nodes, discretization method, output file, ipopt settings),
-# objectives: (Objective functions to minimize, e.g., effort or tracking terms),
-# constraints: (Dynamics, ground contact, actuator constraints, periodicity etc.),
-# initial_guess: (Type of initial guess, e.g., random, from model, from file etc.),
-# optimization bounds: (Bounds on states, controls, durations etc. (usually a property of the model).
+# - collocation: (The collocation method and settings)
+# - settings: (Model file, number of nodes, discretization method, output file, ipopt settings),
+# - objectives: (Objective functions to minimize, e.g., effort or tracking terms),
+# - constraints: (Dynamics, ground contact, actuator constraints, periodicity etc.),
+# - initial_guess: (Type of initial guess, e.g., random, from model, from file etc.),
+# - optimization bounds: (Bounds on states, controls, durations etc. (usually a property of the model).
 
 standing_yaml_config = """
 collocation:
@@ -213,3 +214,21 @@ walking_animation = stickfigure.plot_stick_figure(
     ocp_walking.model, (solution.states, solution.globals), notebook=False,
     playback_speed=0.25,  # 4x slow motion, easier to inspect in the docs
 )
+# sphinx_gallery_start_ignore
+plt.close("all")  # the video below is shown instead of a second player
+# sphinx_gallery_end_ignore
+
+###############################################################################
+# The animation
+# -------------
+#
+# The video shows the gait in slow motion. The solution is half a stride: its last node is the mirror image of the
+# first, with right and left swapped. The video adds the mirrored half, so it shows the full stride and repeats.
+#
+# .. raw:: html
+#
+#    <video class="bs-video" style="aspect-ratio: 720 / 440; max-width: 720px" poster="../../_static/videos/walking_2d.png" autoplay loop muted playsinline controls>
+#      <source src="../../_static/videos/walking_2d.webm" type="video/webm">
+#      <source src="../../_static/videos/walking_2d.mp4" type="video/mp4">
+#      <a href="../../_static/videos/walking_2d.mp4">Download the video (mp4)</a>
+#    </video>

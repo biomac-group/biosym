@@ -1,8 +1,9 @@
 """
-Tracking Simulations in 2D
-==========================
+Marker Tracking Simulations in 2D
+=================================
 
-Tracking objectives compare a simulated movement with experimental measurements.
+Tracking objectives compare a simulated movement with experimental measurements, here marker positions plus ground
+reaction forces (GRF).
 Before making that comparison, marker positions, ground reaction forces, and
 joint angles need a common time grid, consistent units, and a coordinate frame
 that matches the model.
@@ -14,9 +15,10 @@ their means and variation. Finally, we connect these steps to the YAML
 configuration of a walking optimization.
 
 Run this example from the repository root with
-``uv run python examples/tracking_script.py``. The executable sections prepare
+``uv run python examples/advanced/02_tracking_simulation.py``. The executable sections prepare
 and plot the data; the final section explains how to run the optimization.
 """
+# sphinx_gallery_thumbnail_number = 1
 
 from pathlib import Path
 
@@ -26,14 +28,12 @@ import yaml
 
 from biosym.utils import TrackingData
 
+from biosym.utils.paths import find_repo_root
+
 # sphinx_gallery_start_ignore
 # A gallery module docstring starts with a reStructuredText title.
 # ruff: noqa: D205, D400
-try:
-    ROOT_DIR = Path(__file__).resolve().parents[1]
-except NameError:
-    # Sphinx-Gallery runs each code block from the example's directory.
-    ROOT_DIR = Path.cwd().parent
+ROOT_DIR = Path(find_repo_root())
 # sphinx_gallery_end_ignore
 DATA_DIR = ROOT_DIR / "example_data"
 

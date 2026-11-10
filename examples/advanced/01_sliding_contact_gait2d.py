@@ -26,9 +26,12 @@ import time
 
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
 
 from biosym.utils.paths import find_repo_root
+
+# sphinx_gallery_thumbnail_path = '_static/videos/running_sliding_2d.png'
 
 # sphinx_gallery_start_ignore
 # biosym is importable regardless of CWD, but example data/model paths below
@@ -472,7 +475,7 @@ contact_parser.register_contact_model("huntcrossley_sliding", SlidingHuntCrossle
 # model, defined in ``gait2d_ground_contact_sliding.xml`` right next to this
 # script. Both files in full, so this is reproducible standalone:
 #
-# ``examples/advanced/gait2d_sliding.yaml``:
+# ``examples/models/sliding_contact/gait2d_sliding.yaml``:
 #
 # .. code-block:: yaml
 #
@@ -489,7 +492,7 @@ contact_parser.register_contact_model("huntcrossley_sliding", SlidingHuntCrossle
 #           replace_existing: true
 #           file: "gait2d_actuators.xml" # copy of tests/models/gait2d/gait2d_actuators.xml
 #
-# ``examples/advanced/gait2d_ground_contact_sliding.xml``:
+# ``examples/models/sliding_contact/gait2d_ground_contact_sliding.xml``:
 #
 # .. code-block:: xml
 #
@@ -503,7 +506,7 @@ contact_parser.register_contact_model("huntcrossley_sliding", SlidingHuntCrossle
 
 from biosym.model.model import load_model
 
-model_file = os.path.join(current_dir, "examples", "advanced", "gait2d_sliding.yaml")
+model_file = os.path.join(current_dir, "examples", "models", "sliding_contact", "gait2d_sliding.yaml")
 print("Loading 2D gait model with a sliding-contact-point ground contact model...")
 start_time = time.time()
 model = load_model(model_file, force_rebuild=True)
@@ -520,7 +523,7 @@ print(f"Ground contact model added {model.gc_model.get_n_states()} states: {mode
 # consistent (force states should settle at sane values, roughly half of
 # body weight per foot while standing on both feet).
 #
-# ``examples/advanced/standing2d_sliding.yaml``:
+# ``examples/models/sliding_contact/standing2d_sliding.yaml``:
 #
 # .. code-block:: yaml
 #
@@ -528,7 +531,7 @@ print(f"Ground contact model added {model.gc_model.get_n_states()} states: {mode
 #       name: script2d_sliding_contact
 #       description: Standing equilibrium for the 2D gait model with a sliding-contact-point ground contact model
 #       settings:
-#         model: examples/advanced/gait2d_sliding.yaml
+#         model: examples/models/sliding_contact/gait2d_sliding.yaml
 #         nnodes: 1
 #         discretization:
 #           type: euler
@@ -560,7 +563,7 @@ from biosym.ocp import collocation
 os.chdir(current_dir)
 # sphinx_gallery_end_ignore
 ocp_standing = collocation.Collocation(
-    os.path.join(current_dir, "examples", "advanced", "standing2d_sliding.yaml"),
+    os.path.join(current_dir, "examples", "models", "sliding_contact", "standing2d_sliding.yaml"),
     force_rebuild=True,
 )
 start_ = time.time()
@@ -574,7 +577,7 @@ print(f"Standing optimization completed in {time.time() - start_:.2f} seconds")
 # To test the model further, we run a predictive simulation 3.5 m/s, using
 # effort term as the sole objective. Standing is used as initial guess.
 #
-# ``examples/advanced/running2d_sliding.yaml``:
+# ``examples/models/sliding_contact/running2d_sliding.yaml``:
 #
 # .. code-block:: yaml
 #
@@ -587,7 +590,7 @@ print(f"Standing optimization completed in {time.time() - start_:.2f} seconds")
 #         sliding-contact-point ground contact model -- effort minimization only,
 #         no tracking data.
 #       settings:
-#         model: examples/advanced/gait2d_sliding.yaml
+#         model: examples/models/sliding_contact/gait2d_sliding.yaml
 #         nnodes: 50
 #         discretization:
 #           type: euler
@@ -631,7 +634,7 @@ print(f"Standing optimization completed in {time.time() - start_:.2f} seconds")
 os.chdir(current_dir)
 # sphinx_gallery_end_ignore
 ocp_running = collocation.Collocation(
-    os.path.join(current_dir, "examples", "advanced", "running2d_sliding.yaml"),
+    os.path.join(current_dir, "examples", "models", "sliding_contact", "running2d_sliding.yaml"),
     force_rebuild=True,
 )
 start = time.time()
@@ -645,6 +648,16 @@ print(f"Running optimization completed in {time.time() - start:.2f} seconds")
 # The results is slowed down for visualization. The visualization will look 
 # uncanny, as the contact model only plots the position of the CoP
 # and disregards the actual foot shape.
+#
+# .. raw:: html
+#
+#    <video class="bs-video" style="aspect-ratio: 720 / 440; max-width: 720px" poster="../../_static/videos/running_sliding_2d.png" autoplay loop muted playsinline controls>
+#      <source src="../../_static/videos/running_sliding_2d.webm" type="video/webm">
+#      <source src="../../_static/videos/running_sliding_2d.mp4" type="video/mp4">
+#      <a href="../../_static/videos/running_sliding_2d.mp4">Download the video (mp4)</a>
+#    </video>
+#
+# The code below makes the same animation.
 
 
 def _upsample_states(states, factor):
@@ -686,3 +699,6 @@ running_animation = stickfigure.plot_stick_figure(
     ocp_running.model, (upsampled_states, solution_running.globals), notebook=False,
     playback_speed=0.1,  # 10x slow motion, ~30 fps after upsampling
 )
+# sphinx_gallery_start_ignore
+plt.close("all")  # the video above is shown instead of a second player
+# sphinx_gallery_end_ignore
