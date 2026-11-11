@@ -225,7 +225,7 @@ A custom contact geometry, marker tracking simulations in 2D and a sprint start 
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="A sprinter starts from the &quot;set&quot; position: the hands are on the ground, the front leg is angled under the body, the rear leg is stretched behind and the hips are about as high as the shoulders. Standing models cannot start like this because they only touch the ground with their feet. This example adds a Hunt-Crossley contact sphere to each wrist of the 3D muscle model and predicts the start in three steps:">
+    <div class="sphx-glr-thumbcontainer" tooltip="I wanted to do something funky, so here&#x27;s a scratch example of a sprint start with hand contact.  I use the 3D model of the running example, add a contact sphere to each wrist, and try to predict a sprint start in three steps.  I didn&#x27;t use any data for this, so the result is not realistic, it should rather give inspiration for what you can do with biosym. ">
 
 .. only:: html
 
@@ -282,7 +282,7 @@ Research projects built on biosym.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="This project predicts 3D walking with a muscle-driven model that has 92 muscles. It follows the pipeline of the BiomechPriorVAE paper. First it creates a random standing pose. Then it simulates half a gait cycle at several speeds. A learned state prior guides the search, and each speed is solved from many seeds.">
+    <div class="sphx-glr-thumbcontainer" tooltip="This project predicts 3D walking with a muscle-driven model that has 92 muscles. It follows the pipeline of the preprint of Gambietz et al. (2026), Closing the realism gap in physics-based gait simulations with a learned state prior, arXiv:2610.08506. First it creates a random standing pose. Then it simulates half a gait cycle at several speeds. A learned state prior guides the search, and each speed is solved from many seeds.">
 
 .. only:: html
 
@@ -299,7 +299,7 @@ Research projects built on biosym.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="This project has the code for a realistic treadmill controller. It predicts the instantaneous treadmill speed from the ground reaction forces and is fitted and validated on experimental data. A second part adds the controller to optimal control gait simulations with biosym and compares ideal (fixed speed) and realistic treadmill walking.">
+    <div class="sphx-glr-thumbcontainer" tooltip="This project has the code for the realistic treadmill controller of Fleischmann et al. (2026). It predicts the instantaneous treadmill speed from the ground reaction forces and is fitted and validated on experimental data. A second part adds the controller to optimal control gait simulations with biosym and compares ideal (fixed speed) and realistic treadmill walking.">
 
 .. only:: html
 

@@ -2,7 +2,11 @@
 A Sprint Start with Hand Contact
 ================================
 
-A sprinter starts from the "set" position: the hands are on the ground, the front leg is angled under the body, the rear
+I wanted to do something funky, so here's a scratch example of a sprint start with hand contact. 
+I use the 3D model of the running example, add a contact sphere to each wrist, and try to predict a sprint start in three steps. 
+I didn't use any data for this, so the result is not realistic, it should rather give inspiration for what you can do with biosym. 
+
+First, I let claude imagine a set position, where the hands are on the ground, the front leg is angled under the body, the rear
 leg is stretched behind and the hips are about as high as the shoulders. Standing models cannot start like this because
 they only touch the ground with their feet. This example adds a Hunt-Crossley contact sphere to each wrist of the 3D
 muscle model and predicts the start in three steps:
@@ -14,13 +18,24 @@ muscle model and predicts the start in three steps:
    static solution). The duration is free and is the objective: reach *any* state of the running stride as fast as
    possible, with a small effort.
 
+The video shows the stored start in slow motion, three times slower than real time. It holds the set position for a
+moment, then plays the start and one stride of the running solution that the start runs into.
+
+.. raw:: html
+
+   <video class="bs-video" style="aspect-ratio: 16 / 9; max-width: 960px" poster="../../_static/videos/sprint_start_3d.png" autoplay loop muted playsinline controls>
+     <source src="../../_static/videos/sprint_start_3d.webm" type="video/webm">
+     <source src="../../_static/videos/sprint_start_3d.mp4" type="video/mp4">
+     <a href="../../_static/videos/sprint_start_3d.mp4">Download the video (mp4)</a>
+   </video>
+
 Everything the example needs is in this file: the model files and the setup files (``.yaml``) are written by the code
 below, and the two objectives that are not part of biosym are defined here.
 
 The solves only run if you set ``BIOSYM_EXAMPLE_FULL=1`` (the three solves take about two hours together). Otherwise the
 stored results of an earlier run are plotted. ``BIOSYM_EXAMPLE_VIEW=1`` opens the 3D viewer at the end.
 """
-# sphinx_gallery_thumbnail_number = 2
+# sphinx_gallery_thumbnail_path = '_static/videos/sprint_start_3d.png'
 import os
 
 import cloudpickle

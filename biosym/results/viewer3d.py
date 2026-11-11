@@ -411,30 +411,42 @@ def mirror_wrench(wrench, bodies):
     return np.asarray(wrench)[:, perm] * np.array([1.0, 1.0, -1.0, -1.0, -1.0, 1.0])
 
 
+FOOT_BODIES = ("calcn", "talus", "toes", "toe", "foot", "heel")
+
+
 def foot_groups(bodies):
     """
-    Group contact bodies into feet.
+    Group contact bodies into the units that get one force vector each.
+
+    The bodies of a foot (``calcn``, ``talus``, ``toes``, ``toe``, ``foot`` or ``heel`` with the suffix ``_r`` or
+    ``_l``) form one group per side. Every other contact body, for example a hand, is a group of its own, so each
+    hand gets its own force vector.
 
     Parameters
     ----------
     bodies : sequence of str
-        Contact body names, e.g. ``["calcn_r", "toes_r", "calcn_l", "toes_l"]``.
+        Contact body names, e.g. ``["calcn_r", "toes_r", "calcn_l", "toes_l", "hand_r", "hand_l"]``.
 
     Returns
     -------
-        A list of ``(name, indices)``: ``"right"`` for the bodies ending in ``_r``, ``"left"`` for ``_l`` and the body
-        itself for any other name; groups in order of first appearance.
+        A list of ``(name, indices)``: ``"right"`` and ``"left"`` for the foot bodies of each side, the body name
+        for any other body; groups in order of first appearance.
     """
     groups = {}
     for i, b in enumerate(bodies):
-        side = "right" if str(b).endswith("_r") else "left" if str(b).endswith("_l") else str(b)
-        groups.setdefault(side, []).append(i)
+        name = str(b)
+        base, suffix = name[:-2], name[-2:]
+        if suffix in ("_r", "_l") and base.lower() in FOOT_BODIES:
+            key = "right" if suffix == "_r" else "left"
+        else:
+            key = name
+        groups.setdefault(key, []).append(i)
     return list(groups.items())
 
 
 def foot_forces(wrench, positions, bodies, threshold=0.02):
     """
-    Ground reaction force and centre of pressure of every foot.
+    Ground reaction force and centre of pressure of every foot and of every other contact body (see `foot_groups`).
 
     The force of a foot is the sum over its contact bodies. Its centre of pressure is the point on the ground plane
     (``y = 0``) about which the summed moment is zero: ``x = M_z / F_y`` and ``z = -M_x / F_y`` with the moment taken

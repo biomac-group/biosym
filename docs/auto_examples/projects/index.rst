@@ -38,7 +38,7 @@ Research projects built on biosym.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="This project predicts 3D walking with a muscle-driven model that has 92 muscles. It follows the pipeline of the BiomechPriorVAE paper. First it creates a random standing pose. Then it simulates half a gait cycle at several speeds. A learned state prior guides the search, and each speed is solved from many seeds.">
+    <div class="sphx-glr-thumbcontainer" tooltip="This project predicts 3D walking with a muscle-driven model that has 92 muscles. It follows the pipeline of the preprint of Gambietz et al. (2026), Closing the realism gap in physics-based gait simulations with a learned state prior, arXiv:2610.08506. First it creates a random standing pose. Then it simulates half a gait cycle at several speeds. A learned state prior guides the search, and each speed is solved from many seeds.">
 
 .. only:: html
 
@@ -55,7 +55,7 @@ Research projects built on biosym.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="This project has the code for a realistic treadmill controller. It predicts the instantaneous treadmill speed from the ground reaction forces and is fitted and validated on experimental data. A second part adds the controller to optimal control gait simulations with biosym and compares ideal (fixed speed) and realistic treadmill walking.">
+    <div class="sphx-glr-thumbcontainer" tooltip="This project has the code for the realistic treadmill controller of Fleischmann et al. (2026). It predicts the instantaneous treadmill speed from the ground reaction forces and is fitted and validated on experimental data. A second part adds the controller to optimal control gait simulations with biosym and compares ideal (fixed speed) and realistic treadmill walking.">
 
 .. only:: html
 

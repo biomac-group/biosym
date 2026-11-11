@@ -126,6 +126,15 @@ def test_foot_forces_cop_and_visibility():
     assert out["visible"].tolist() == [[True, False], [False, False]]
 
 
+def test_foot_groups_join_the_feet_and_keep_the_hands_apart():
+    from biosym.results import viewer3d
+
+    bodies = ["calcn_r", "toes_r", "calcn_l", "toes_l", "hand_r", "hand_l", "default"]
+    assert viewer3d.foot_groups(bodies) == [("right", [0, 1]), ("left", [2, 3]), ("hand_r", [4]), ("hand_l", [5]),
+                                            ("default", [6])]
+    assert viewer3d.foot_groups(["foot_r", "foot_l"]) == [("right", [0]), ("left", [1])]
+
+
 def test_arrow_mesh_geometry():
     from biosym.results import viewer3d
 

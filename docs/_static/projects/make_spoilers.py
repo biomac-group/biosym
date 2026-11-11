@@ -1,6 +1,8 @@
 """
 Build the 1280x720 spoiler images of the advanced examples from existing project material.
 
+The images carry no text: the project name and description belong to the page that shows them.
+
     env -u PYTHONPATH uv run python docs/_static/projects/make_spoilers.py
 
 ``dorschky2019.png`` needs the FK dump written by the snippet in the report (P02 normwalking, stick figure);
@@ -16,7 +18,6 @@ from PIL import Image
 
 BG = "#14181e"
 FG = "#e6e9ee"
-MUTED = "#8b94a3"
 OUT = Path(__file__).resolve().parent
 PROJ = Path("/Users/markusgambietz/PhD/01_Python_Projects/biosym_projects")
 FK = Path("/private/tmp/claude-501/-Users-markusgambietz-PhD-01-Python-Projects-biosym/"
@@ -28,17 +29,12 @@ def canvas():
     return Image.new("RGB", (W, H), BG)
 
 
-def title(fig, name, sub):
-    fig.text(0.05, 0.12, name, color=FG, fontsize=30, weight="bold", va="bottom")
-    fig.text(0.05, 0.06, sub, color=MUTED, fontsize=14, va="bottom")
-
-
 def dorschky():
     d = np.load(FK)
     j, con = d["j"], np.unique(np.sort(d["c"], axis=1), axis=0)
     con = [c for c in con if c[1] < 7]
     fig = plt.figure(figsize=(W / 100, H / 100), dpi=100, facecolor=BG)
-    ax = fig.add_axes([0, 0.2, 1, 0.78], facecolor=BG)
+    ax = fig.add_axes([0.04, 0.08, 0.92, 0.84], facecolor=BG)
     frames = np.linspace(0, 100, 8, endpoint=False).astype(int)
     shift = 0.38
     for k, f in enumerate(frames):
@@ -60,7 +56,6 @@ def dorschky():
     ax.set_aspect("equal")
     ax.set_xlim(-0.5, 8 * shift + 0.3)
     ax.axis("off")
-    title(fig, "dorschky2019", "Gait from IMU data by optimal control of a planar musculoskeletal model (P02, normal walking)")
     fig.savefig(OUT / "dorschky2019.png", facecolor=BG)
     plt.close(fig)
 
@@ -81,10 +76,9 @@ def threed():
     im = Image.fromarray((rgba * 255).astype(np.uint8), "RGBA")
     im = fit(im, (W - 80, 480))
     c = canvas()
-    c.paste(im, ((W - im.width) // 2, 60), im)
+    c.paste(im, ((W - im.width) // 2, (H - im.height) // 2), im)
     fig = plt.figure(figsize=(W / 100, H / 100), dpi=100, facecolor=BG)
     fig.figimage(np.asarray(c), 0, 0)
-    title(fig, "3d_simulations", "Predictive 3D walking and running with a muscle-driven SIPP model and a learned state prior")
     fig.savefig(OUT / "3d_simulations.png", facecolor=BG)
     plt.close(fig)
 
@@ -94,10 +88,9 @@ def imu():
     top = src.crop((0, 55, src.width, int(src.height * 0.525)))
     top = fit(top, (W - 120, 440))
     c = canvas()
-    c.paste(top, ((W - top.width) // 2, 130))
+    c.paste(top, ((W - top.width) // 2, (H - top.height) // 2))
     fig = plt.figure(figsize=(W / 100, H / 100), dpi=100, facecolor=BG)
     fig.figimage(np.asarray(c), 0, 0)
-    title(fig, "imu_uncertainty", "Learned, state-dependent IMU measurement uncertainty and a pose prior for gait tracking")
     fig.savefig(OUT / "imu_uncertainty.png", facecolor=BG)
     plt.close(fig)
 

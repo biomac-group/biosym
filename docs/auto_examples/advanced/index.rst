@@ -55,7 +55,7 @@ A custom contact geometry, marker tracking simulations in 2D and a sprint start 
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="A sprinter starts from the &quot;set&quot; position: the hands are on the ground, the front leg is angled under the body, the rear leg is stretched behind and the hips are about as high as the shoulders. Standing models cannot start like this because they only touch the ground with their feet. This example adds a Hunt-Crossley contact sphere to each wrist of the 3D muscle model and predicts the start in three steps:">
+    <div class="sphx-glr-thumbcontainer" tooltip="I wanted to do something funky, so here&#x27;s a scratch example of a sprint start with hand contact.  I use the 3D model of the running example, add a contact sphere to each wrist, and try to predict a sprint start in three steps.  I didn&#x27;t use any data for this, so the result is not realistic, it should rather give inspiration for what you can do with biosym. ">
 
 .. only:: html
 

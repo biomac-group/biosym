@@ -2,7 +2,7 @@
 Realistic Treadmill Controller
 ==============================
 
-This project has the code for a realistic treadmill controller. It predicts the instantaneous treadmill speed from the ground reaction forces and is fitted and validated on experimental data. A second part adds the controller to optimal control gait simulations with biosym and compares ideal (fixed speed) and realistic treadmill walking.
+This project has the code for the realistic treadmill controller of Fleischmann et al. (2026). It predicts the instantaneous treadmill speed from the ground reaction forces and is fitted and validated on experimental data. A second part adds the controller to optimal control gait simulations with biosym and compares ideal (fixed speed) and realistic treadmill walking.
 
 The project lives in its own repository: `biomac-group/realistic_treadmill_sim <https://github.com/biomac-group/realistic_treadmill_sim>`_.
 

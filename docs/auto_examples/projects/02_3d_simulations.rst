@@ -21,7 +21,7 @@
 3D Gait with the State Prior
 ============================
 
-This project predicts 3D walking with a muscle-driven model that has 92 muscles. It follows the pipeline of the BiomechPriorVAE paper. First it creates a random standing pose. Then it simulates half a gait cycle at several speeds. A learned state prior guides the search, and each speed is solved from many seeds.
+This project predicts 3D walking with a muscle-driven model that has 92 muscles. It follows the pipeline of the preprint of `Gambietz et al. (2026) <https://arxiv.org/abs/2610.08506>`_, *Closing the realism gap in physics-based gait simulations with a learned state prior*, arXiv:2610.08506. First it creates a random standing pose. Then it simulates half a gait cycle at several speeds. A learned state prior guides the search, and each speed is solved from many seeds.
 
 The project lives in the biosym-projects repository: `biosym-projects/3d_simulations <https://github.com/biomac-group/biosym-projects/tree/main/3d_simulations>`_.
 
@@ -34,7 +34,7 @@ To get it, clone the repository and open the folder:
 
 The README in the folder explains how to run it.
 
-The video shows a simulated walk at 1.33 m/s from the BiomechPriorVAE paper, played in slow motion.
+The video shows a simulated walk at 1.33 m/s from the preprint, played in slow motion.
 
 .. raw:: html
 
