@@ -579,7 +579,7 @@ script. Both files in full, so this is reproducible standalone:
 
     Loading 2D gait model with a sliding-contact-point ground contact model...
     Replacing dynamic symbols in the EOM with the v_ states, this might take a while...
-    Model loaded in 4.286 seconds
+    Model loaded in 3.297 seconds
     Model has 45 states and 94 constants
     Ground contact model added 4 states: ['slide_r_fx', 'slide_r_fy', 'slide_l_fx', 'slide_l_fy']
 
@@ -658,7 +658,7 @@ body weight per foot while standing on both feet).
     8.83% of the (sparse) jacobian is nonzero
     8.83% of the full jacobian is nonzero
     Saving results to /Users/markusgambietz/.biosym/standing2d_sliding.pkl
-    Standing optimization completed in 1.20 seconds
+    Standing optimization completed in 0.95 seconds
 
 
 
@@ -757,7 +757,7 @@ effort term as the sole objective. Standing is used as initial guess.
     8.43% of the (sparse) jacobian is nonzero
     0.24% of the full jacobian is nonzero
     Saving results to /Users/markusgambietz/.biosym/running2d_sliding.pkl
-    Running optimization completed in 14.36 seconds
+    Running optimization completed in 9.04 seconds
 
 
 
@@ -836,7 +836,7 @@ The code below makes the same animation.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 40.292 seconds)
+   **Total running time of the script:** (0 minutes 28.590 seconds)
 
 
 .. _sphx_glr_download_auto_examples_advanced_01_sliding_contact_gait2d.py:

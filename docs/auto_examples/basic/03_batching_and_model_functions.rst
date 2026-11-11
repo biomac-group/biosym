@@ -80,7 +80,7 @@ sophisticated biomechanical systems.
 
     Loading 2D gait model with torque actuators...
     Replacing dynamic symbols in the EOM with the v_ states, this might take a while...
-    Model loaded in 2.065 seconds
+    Model loaded in 2.121 seconds
     Model has 45 states and 94 constants
 
 
@@ -172,7 +172,7 @@ Check if jax finds a GPU
 
     Available devices: [CpuDevice(id=0)]
     Computed dynamics for batch of size 1000 in 0.0005 seconds
-    Computed dynamics for batch of size 1000 without batching in 0.4908 seconds
+    Computed dynamics for batch of size 1000 without batching in 0.5773 seconds
 
 
 
@@ -180,7 +180,7 @@ Check if jax finds a GPU
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 3.293 seconds)
+   **Total running time of the script:** (0 minutes 3.527 seconds)
 
 
 .. _sphx_glr_download_auto_examples_basic_03_batching_and_model_functions.py:

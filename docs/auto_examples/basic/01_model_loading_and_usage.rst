@@ -84,7 +84,7 @@ We toggle force_rebuild to True to ensure we load from the XML file directly and
 
     Loading pendulum model...
     Replacing dynamic symbols in the EOM with the v_ states, this might take a while...
-    Model loaded in 0.385 seconds
+    Model loaded in 0.503 seconds
     Model has 8 states and 29 constants
 
 
@@ -316,7 +316,7 @@ forcing terms for our pendulum model.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.757 seconds)
+   **Total running time of the script:** (0 minutes 0.958 seconds)
 
 
 .. _sphx_glr_download_auto_examples_basic_01_model_loading_and_usage.py:

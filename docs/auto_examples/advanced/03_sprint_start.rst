@@ -26,19 +26,16 @@ I use the 3D model of the running example, add a contact sphere to each wrist, a
 I didn't use any data for this, so the result is not realistic, it should rather give inspiration for what you can do with biosym. 
 
 First, I let claude imagine a set position, where the hands are on the ground, the front leg is angled under the body, the rear
-leg is stretched behind and the hips are about as high as the shoulders. Standing models cannot start like this because
-they only touch the ground with their feet. This example adds a Hunt-Crossley contact sphere to each wrist of the 3D
-muscle model and predicts the start in three steps:
+leg is stretched behind and the hips are about as high as the shoulders. Then, I used the "3D simulations" example to predict a half stride of running at 5.6 m/s.
+
+The pipeline is as follows:
 
 1. **Set position.** A static problem finds the equilibrium of an imagined sprint start posture. The kinematics are free
    inside narrow ranges and the only cost is a very small effort. The load on both wrists is checked.
 2. **Fast running.** Half a stride of running at 5.6 m/s, the goal of the start.
-3. **Start.** A dynamic problem of 100 nodes begins exactly in the set position (every state of node 0 is pinned to the
-   static solution). The duration is free and is the objective: reach *any* state of the running stride as fast as
-   possible, with a small effort.
+3. **Start.** A 100-node collocation problem with free duration. The objectives are: `effort`, `duration` and `nearest_state`. `duration` means that the movement should be performed as fast as possible (defined below). `nearest_state` means that the last node should be as close as possible to any state of the running stride. The first node is pinned to the set position.
 
-The video shows the stored start in slow motion, three times slower than real time. It holds the set position for a
-moment, then plays the start and one stride of the running solution that the start runs into.
+And here's the result! We never said that you cannot use the arms for a little extra push. In the end, we added the running stride to the video, so you can see a small discontinuity at the transition. 
 
 .. raw:: html
 
@@ -54,7 +51,7 @@ below, and the two objectives that are not part of biosym are defined here.
 The solves only run if you set ``BIOSYM_EXAMPLE_FULL=1`` (the three solves take about two hours together). Otherwise the
 stored results of an earlier run are plotted. ``BIOSYM_EXAMPLE_VIEW=1`` opens the 3D viewer at the end.
 
-.. GENERATED FROM PYTHON SOURCE LINES 38-67
+.. GENERATED FROM PYTHON SOURCE LINES 35-64
 
 .. code-block:: Python
 
@@ -94,7 +91,7 @@ stored results of an earlier run are plotted. ``BIOSYM_EXAMPLE_VIEW=1`` opens th
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 69-75
+.. GENERATED FROM PYTHON SOURCE LINES 66-72
 
 A sphere at each wrist
 ----------------------
@@ -103,7 +100,7 @@ adds one sphere at the origin of each hand body, which is the wrist joint. The w
 parameters of the feet (Hunt-Crossley law, implicit contact forces). The model setup file is the shipped one with the
 new contact file.
 
-.. GENERATED FROM PYTHON SOURCE LINES 75-101
+.. GENERATED FROM PYTHON SOURCE LINES 72-98
 
 .. code-block:: Python
 
@@ -140,7 +137,7 @@ new contact file.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 102-109
+.. GENERATED FROM PYTHON SOURCE LINES 99-106
 
 An imagined set position
 ------------------------
@@ -150,7 +147,7 @@ hands and the arms are straight. They are rough. Hands and toes must touch the g
 penetration is a large force, so a small least-squares fit moves the legs and the pelvis until the wrist spheres and the
 toe spheres of both feet sit 1.5 mm in the ground.
 
-.. GENERATED FROM PYTHON SOURCE LINES 109-158
+.. GENERATED FROM PYTHON SOURCE LINES 106-155
 
 .. code-block:: Python
 
@@ -210,14 +207,14 @@ toe spheres of both feet sit 1.5 mm in the ground.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 159-163
+.. GENERATED FROM PYTHON SOURCE LINES 156-160
 
 The setup files
 ---------------
 The three problems are written as dictionaries and saved as ``.yaml`` files in ``examples/_results/sprint_start_files``.
 Paths of the model and of the results are absolute, so the files work from any folder.
 
-.. GENERATED FROM PYTHON SOURCE LINES 163-239
+.. GENERATED FROM PYTHON SOURCE LINES 160-236
 
 .. code-block:: Python
 
@@ -304,7 +301,7 @@ Paths of the model and of the results are absolute, so the files work from any f
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 240-246
+.. GENERATED FROM PYTHON SOURCE LINES 237-243
 
 Two objectives that are not part of biosym
 ------------------------------------------
@@ -313,7 +310,7 @@ running stride: the stored half stride and its left/right mirror image give a fu
 minimum over all stride nodes of the squared distance in the coordinates and the joint speeds (without the forward
 position). So the movement may end in *any* phase of the stride, and the duration objective picks the fastest one.
 
-.. GENERATED FROM PYTHON SOURCE LINES 246-332
+.. GENERATED FROM PYTHON SOURCE LINES 243-329
 
 .. code-block:: Python
 
@@ -410,7 +407,7 @@ position). So the movement may end in *any* phase of the stride, and the duratio
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 333-339
+.. GENERATED FROM PYTHON SOURCE LINES 330-336
 
 Helpers for the start problem
 -----------------------------
@@ -419,7 +416,7 @@ Helpers for the start problem
 * ``transition_guess`` is the initial guess: a smooth cubic curve from the set position to the first node of the running
   stride, with the muscle and contact states blended.
 
-.. GENERATED FROM PYTHON SOURCE LINES 339-402
+.. GENERATED FROM PYTHON SOURCE LINES 336-399
 
 .. code-block:: Python
 
@@ -493,7 +490,7 @@ Helpers for the start problem
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 403-408
+.. GENERATED FROM PYTHON SOURCE LINES 400-405
 
 Step 1: the set position
 ------------------------
@@ -501,7 +498,7 @@ The static problem has one node, the equilibrium of the dynamics and a very smal
 coordinates are free inside ranges around the imagined posture, so the solver optimises the kinematics. The fitted
 posture is the start of the solve; ``make_pose_guess`` equilibrates the muscles and fills the contact states.
 
-.. GENERATED FROM PYTHON SOURCE LINES 408-418
+.. GENERATED FROM PYTHON SOURCE LINES 405-415
 
 .. code-block:: Python
 
@@ -522,14 +519,14 @@ posture is the start of the solve; ``make_pose_guess`` equilibrates the muscles 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 419-423
+.. GENERATED FROM PYTHON SOURCE LINES 416-420
 
 Load on the wrists
 ------------------
 The bars show the vertical contact force of each body in body weights. Both hands must carry load, otherwise the
 athlete would not rest on the wrists. The check fails if a wrist carries less than 5 % of the body weight.
 
-.. GENERATED FROM PYTHON SOURCE LINES 423-432
+.. GENERATED FROM PYTHON SOURCE LINES 420-429
 
 .. code-block:: Python
 
@@ -560,7 +557,7 @@ athlete would not rest on the wrists. The check fails if a wrist carries less th
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 433-438
+.. GENERATED FROM PYTHON SOURCE LINES 430-435
 
 Step 2: fast running
 --------------------
@@ -568,7 +565,7 @@ Half a stride of running at 5.6 m/s, the setup of the 3D running example (cost o
 arm effort, heel-strike variance, last node = mirror image of the first) at a higher speed and a shorter half cycle.
 The first node of this stride, and its mirror image, are the states the start tries to reach.
 
-.. GENERATED FROM PYTHON SOURCE LINES 438-450
+.. GENERATED FROM PYTHON SOURCE LINES 435-447
 
 .. code-block:: Python
 
@@ -596,7 +593,7 @@ The first node of this stride, and its mirror image, are the states the start tr
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 451-462
+.. GENERATED FROM PYTHON SOURCE LINES 448-459
 
 Step 3: the start
 -----------------
@@ -610,7 +607,7 @@ The start problem has 100 nodes and a free duration between 0.1 s and 1.5 s. Its
 
 The initial guess is a smooth transition from the set position to the running state (``transition_guess``).
 
-.. GENERATED FROM PYTHON SOURCE LINES 462-482
+.. GENERATED FROM PYTHON SOURCE LINES 459-479
 
 .. code-block:: Python
 
@@ -641,14 +638,14 @@ The initial guess is a smooth transition from the set position to the running st
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 483-487
+.. GENERATED FROM PYTHON SOURCE LINES 480-484
 
 Result
 ------
 Left: the pelvis speed (the dotted line is the speed of the running stride). Middle: the vertical force on the hands
 and on the feet. Right: the pelvis height and the horizontal position.
 
-.. GENERATED FROM PYTHON SOURCE LINES 487-512
+.. GENERATED FROM PYTHON SOURCE LINES 484-509
 
 .. code-block:: Python
 
@@ -689,13 +686,13 @@ and on the feet. Right: the pelvis height and the horizontal position.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 513-516
+.. GENERATED FROM PYTHON SOURCE LINES 510-513
 
 Look at it
 ----------
 The 3D viewer plays the stored solution in the browser (``BIOSYM_EXAMPLE_VIEW=1``).
 
-.. GENERATED FROM PYTHON SOURCE LINES 516-522
+.. GENERATED FROM PYTHON SOURCE LINES 513-519
 
 .. code-block:: Python
 
@@ -715,7 +712,7 @@ The 3D viewer plays the stored solution in the browser (``BIOSYM_EXAMPLE_VIEW=1`
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 0.631 seconds)
+   **Total running time of the script:** (0 minutes 0.627 seconds)
 
 
 .. _sphx_glr_download_auto_examples_advanced_03_sprint_start.py:

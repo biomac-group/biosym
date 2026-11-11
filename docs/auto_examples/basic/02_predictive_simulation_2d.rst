@@ -76,7 +76,7 @@ sophisticated biomechanical systems.
 
     Loading 2D gait model...
     Replacing dynamic symbols in the EOM with the v_ states, this might take a while...
-    Model loaded in 2.985 seconds
+    Model loaded in 2.618 seconds
     Model has 45 states and 94 constants
 
 
@@ -191,7 +191,7 @@ Usually, you would see IPOPT's log as well, but it gets redirected when building
     8.65% of the (sparse) jacobian is nonzero
     8.65% of the full jacobian is nonzero
     Saving results to /Users/markusgambietz/.biosym/standing2d.pkl
-    Optimization completed in 1.54 seconds
+    Optimization completed in 1.30 seconds
     q_pelvis_tx: -0.0000
     q_pelvis_ty: 0.1499
     q_pelvis_tilt: 0.0546
@@ -318,7 +318,7 @@ optimization problem similarly to the standing example.
 
  .. code-block:: none
 
-    Loading model from cache: 7cc662e5b4004aa656afca14262f8ff5486b0c20060c92024c6c93f0b8b862be_x64_eom_musclefitauto_v3.cpkl
+    Loading model from cache: f48c5c1321be3a73732c74e3655da8562f1cc10af1f67526e82b0afe19c4ac0f_x64_eom_musclefitauto_v3.cpkl
     bounds.start_at_origin: q_pelvis_tx pinned at 0 at node 0
     Adding constraint: dynamics with weight 1.0, ncons=4100, nnz=494000
     Adding constraint: periodicity with weight 1.0, ncons=65, nnz=130
@@ -333,7 +333,7 @@ optimization problem similarly to the standing example.
     8.16% of the (sparse) jacobian is nonzero
     0.12% of the full jacobian is nonzero
     Saving results to /Users/markusgambietz/.biosym/walking2d_tracking.pkl
-    Optimization completed in 24.09 seconds
+    Optimization completed in 23.97 seconds
 
 
 
@@ -384,7 +384,7 @@ first, with right and left swapped. The video adds the mirrored half, so it show
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 42.844 seconds)
+   **Total running time of the script:** (0 minutes 41.470 seconds)
 
 
 .. _sphx_glr_download_auto_examples_basic_02_predictive_simulation_2d.py:

@@ -123,7 +123,7 @@ The seed fixes the random start. Another seed gives another pose.
 
     Successfully translated OpenSim model to Biosym standard.
     additional_parameters.joints: passive parameters set on 27 joint(s)
-    Loading model from cache: bda6cb4db0d1294e565645612bbeaedbc0e55e8737b3d8d84adbe3c5459117cc_x64_noeom_musclefitauto_v3.cpkl
+    Loading model from cache: f69c638d9af60f3d1af10864577f9b840d9ea4612275b6de1ae609ea2141fc39_x64_noeom_musclefitauto_v3.cpkl
     bounds.fix: q_pelvis_rotation pinned at 0.0
     bounds.fix: q_pelvis_tx pinned at 0.0
     bounds.fix: q_pelvis_tz pinned at 0.0
@@ -195,7 +195,7 @@ Blender is an optional dependency (``pip install biosym[render]``), so the page 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 31.792 seconds)
+   **Total running time of the script:** (0 minutes 19.930 seconds)
 
 
 .. _sphx_glr_download_auto_examples_simulations_3d_01_initial_guess_3d.py:

@@ -7,19 +7,16 @@ I use the 3D model of the running example, add a contact sphere to each wrist, a
 I didn't use any data for this, so the result is not realistic, it should rather give inspiration for what you can do with biosym. 
 
 First, I let claude imagine a set position, where the hands are on the ground, the front leg is angled under the body, the rear
-leg is stretched behind and the hips are about as high as the shoulders. Standing models cannot start like this because
-they only touch the ground with their feet. This example adds a Hunt-Crossley contact sphere to each wrist of the 3D
-muscle model and predicts the start in three steps:
+leg is stretched behind and the hips are about as high as the shoulders. Then, I used the "3D simulations" example to predict a half stride of running at 5.6 m/s.
+
+The pipeline is as follows:
 
 1. **Set position.** A static problem finds the equilibrium of an imagined sprint start posture. The kinematics are free
    inside narrow ranges and the only cost is a very small effort. The load on both wrists is checked.
 2. **Fast running.** Half a stride of running at 5.6 m/s, the goal of the start.
-3. **Start.** A dynamic problem of 100 nodes begins exactly in the set position (every state of node 0 is pinned to the
-   static solution). The duration is free and is the objective: reach *any* state of the running stride as fast as
-   possible, with a small effort.
+3. **Start.** A 100-node collocation problem with free duration. The objectives are: `effort`, `duration` and `nearest_state`. `duration` means that the movement should be performed as fast as possible (defined below). `nearest_state` means that the last node should be as close as possible to any state of the running stride. The first node is pinned to the set position.
 
-The video shows the stored start in slow motion, three times slower than real time. It holds the set position for a
-moment, then plays the start and one stride of the running solution that the start runs into.
+And here's the result! We never said that you cannot use the arms for a little extra push. In the end, we added the running stride to the video, so you can see a small discontinuity at the transition. 
 
 .. raw:: html
 

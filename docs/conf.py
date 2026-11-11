@@ -127,7 +127,11 @@ MODEL_BUNDLES["biosym_examples.zip"] = (
     + _tree(MODELS_SRC / "gait2d_huntcrossley", "tests/models/gait2d_huntcrossley")
     + _tree(MODELS_SRC / "gait2d_torque", "tests/models/gait2d_torque")
     + _bundle(MODELS_SRC, ["pendulum.xml", "pendulum_3d.xml"], "biosym_examples/tests/models/")
-    + [(ROOT_DIR / "tests" / "collocation" / "walking2d_tracking.yaml", "biosym_examples/tests/collocation/walking2d_tracking.yaml")]
+    + _bundle(
+        ROOT_DIR / "tests" / "collocation",
+        ["standing2d.yaml", "walking2d_tracking.yaml"],
+        "biosym_examples/tests/collocation/",
+    )
     + _bundle(ROOT_DIR / "example_data", _EXAMPLE_DATA, "biosym_examples/example_data/")
 )
 
