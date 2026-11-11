@@ -1,12 +1,35 @@
 {
- "DATA_DIR": [
+ "Collocation": [
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  },
+  {
+   "is_class": true,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Collocation"
+  },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PosixPath"
-  },
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  }
+ ],
+ "DATA_DIR": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -19,13 +42,6 @@
   {
    "is_class": true,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "Path"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "Path"
@@ -33,44 +49,9 @@
   {
    "is_class": true,
    "is_explicit": false,
-   "module": "pathlib._abc",
-   "module_short": "pathlib._abc",
-   "name": "PathBase"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "pathlib",
-   "module_short": "pathlib",
-   "name": "PathBase"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PurePath"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PurePath"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "pathlib._abc",
-   "module_short": "pathlib._abc",
-   "name": "PurePathBase"
-  },
-  {
-   "is_class": true,
-   "is_explicit": false,
-   "module": "pathlib",
-   "module_short": "pathlib",
-   "name": "PurePathBase"
   },
   {
    "is_class": false,
@@ -81,13 +62,6 @@
   }
  ],
  "ROOT_DIR": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PosixPath"
-  },
   {
    "is_class": false,
    "is_explicit": false,
@@ -531,6 +505,129 @@
    "name": "DataFrame"
   }
  ],
+ "history": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "DataFrame"
+  }
+ ],
+ "history.tail": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "DataFrame.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core.generic",
+   "module_short": "pandas.core.generic",
+   "name": "NDFrame.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core",
+   "module_short": "pandas.core",
+   "name": "NDFrame.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "NDFrame.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core.arraylike",
+   "module_short": "pandas.core.arraylike",
+   "name": "OpsMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core",
+   "module_short": "pandas.core",
+   "name": "OpsMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "OpsMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core.base",
+   "module_short": "pandas.core.base",
+   "name": "PandasObject.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core",
+   "module_short": "pandas.core",
+   "name": "PandasObject.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "PandasObject.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core.indexing",
+   "module_short": "pandas.core.indexing",
+   "name": "IndexingMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core",
+   "module_short": "pandas.core",
+   "name": "IndexingMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "IndexingMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core.accessor",
+   "module_short": "pandas.core.accessor",
+   "name": "DirNamesMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas.core",
+   "module_short": "pandas.core",
+   "name": "DirNamesMixin.tail"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pandas",
+   "module_short": "pandas",
+   "name": "DirNamesMixin.tail"
+  }
+ ],
  "indices": [
   {
    "is_class": false,
@@ -665,14 +762,23 @@
    "name": "sqrt"
   }
  ],
- "path": [
+ "os.chdir": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PosixPath"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "builtin_function_or_method"
   },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "os",
+   "module_short": "os",
+   "name": "chdir"
+  }
+ ],
+ "path": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -685,23 +791,9 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PosixPath.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PosixPath.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "Path.name"
   },
   {
    "is_class": false,
@@ -713,13 +805,6 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PurePosixPath.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PurePosixPath.name"
@@ -727,44 +812,9 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._abc",
-   "module_short": "pathlib._abc",
-   "name": "PathBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib",
-   "module_short": "pathlib",
-   "name": "PathBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PurePath.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PurePath.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._abc",
-   "module_short": "pathlib._abc",
-   "name": "PurePathBase.name"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib",
-   "module_short": "pathlib",
-   "name": "PurePathBase.name"
   }
  ],
  "phase": [
@@ -875,6 +925,15 @@
    "module": "biosym",
    "module_short": "biosym",
    "name": "TrackingData.preprocess"
+  }
+ ],
+ "results_dir": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "pathlib",
+   "module_short": "pathlib",
+   "name": "PosixPath"
   }
  ],
  "row": [
@@ -1045,6 +1104,125 @@
    "name": "builtin_function_or_method"
   }
  ],
+ "standing": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Collocation"
+  }
+ ],
+ "standing.model": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.model.model",
+   "module_short": "biosym.model.model",
+   "name": "BiosymModel"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.model",
+   "module_short": "biosym.model",
+   "name": "BiosymModel"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "BiosymModel"
+  }
+ ],
+ "standing.settings": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "dict"
+  }
+ ],
+ "standing.solve": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation.solve"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Collocation.solve"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Collocation.solve"
+  }
+ ],
+ "standing_runtime": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "standing_solution": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp.collocation",
+   "name": "Solution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Solution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Solution"
+  }
+ ],
+ "standing_solution.info": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "dict"
+  }
+ ],
  "std": [
   {
    "is_class": false,
@@ -1052,6 +1230,22 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "ndarray"
+  }
+ ],
+ "stickfigure.plot_stick_figure": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.results.stickfigure",
+   "module_short": "biosym.results.stickfigure",
+   "name": "plot_stick_figure"
   }
  ],
  "time": [
@@ -1314,14 +1508,209 @@
    "name": "dict"
   }
  ],
- "walking_yaml": [
+ "walking": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PosixPath"
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
   },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Collocation"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Collocation"
+  }
+ ],
+ "walking.iteration_logger.get_dataframe": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.logging.iteration_logger",
+   "module_short": "biosym.ocp.logging",
+   "name": "IterationLogger.get_dataframe"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.logging",
+   "module_short": "biosym.ocp.logging",
+   "name": "IterationLogger.get_dataframe"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "IterationLogger.get_dataframe"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "IterationLogger.get_dataframe"
+  }
+ ],
+ "walking.model": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.model.model",
+   "module_short": "biosym.model.model",
+   "name": "BiosymModel"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.model",
+   "module_short": "biosym.model",
+   "name": "BiosymModel"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "BiosymModel"
+  }
+ ],
+ "walking.solve": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp",
+   "name": "Collocation.solve"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Collocation.solve"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Collocation.solve"
+  }
+ ],
+ "walking_animation": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib.animation",
+   "module_short": "matplotlib.animation",
+   "name": "FuncAnimation"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "matplotlib",
+   "module_short": "matplotlib",
+   "name": "FuncAnimation"
+  }
+ ],
+ "walking_runtime": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "walking_solution": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp.collocation",
+   "module_short": "biosym.ocp.collocation",
+   "name": "Solution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.ocp",
+   "module_short": "biosym.ocp",
+   "name": "Solution"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Solution"
+  }
+ ],
+ "walking_solution.globals": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.utils.states",
+   "module_short": "biosym.utils",
+   "name": "Globals"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.utils",
+   "module_short": "biosym.utils",
+   "name": "Globals"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "Globals"
+  }
+ ],
+ "walking_solution.info": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "dict"
+  }
+ ],
+ "walking_solution.states": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.utils.states",
+   "module_short": "biosym.utils",
+   "name": "States"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym.utils",
+   "module_short": "biosym.utils",
+   "name": "States"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "biosym",
+   "module_short": "biosym",
+   "name": "States"
+  }
+ ],
+ "walking_yaml": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1334,23 +1723,9 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "PosixPath.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PosixPath.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib",
-   "name": "Path.read_text"
   },
   {
    "is_class": false,
@@ -1362,13 +1737,6 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib._local",
-   "name": "PurePosixPath.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PurePosixPath.read_text"
@@ -1376,44 +1744,9 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "pathlib._abc",
-   "module_short": "pathlib._abc",
-   "name": "PathBase.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib",
-   "module_short": "pathlib",
-   "name": "PathBase.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._local",
-   "module_short": "pathlib._local",
-   "name": "PurePath.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
    "module": "pathlib",
    "module_short": "pathlib",
    "name": "PurePath.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib._abc",
-   "module_short": "pathlib._abc",
-   "name": "PurePathBase.read_text"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "pathlib",
-   "module_short": "pathlib",
-   "name": "PurePathBase.read_text"
   }
  ],
  "yaml.safe_dump": [

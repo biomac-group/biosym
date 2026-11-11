@@ -11,15 +11,16 @@ that matches the model.
 This tutorial follows those measurements from their source files to the shared
 ``TrackingData`` object used by the tracking objectives. We load the bundled
 walking trial, average half gait cycles, inspect and select signals, and plot
-their means and variation. Finally, we connect these steps to the YAML
-configuration of a walking optimization.
+their means and variation. Finally, we solve a walking optimization, animate
+the tracked motion, and report the optimization runtime.
 
 Run this example from the repository root with
-``uv run python examples/advanced/02_tracking_simulation.py``. The executable sections prepare
-and plot the data; the final section explains how to run the optimization.
+``uv run python examples/advanced/02_tracking_simulation.py``. The executable
+sections prepare and plot the data, then solve the standing and walking problems.
 """
 # sphinx_gallery_thumbnail_number = 1
 
+import os
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -27,14 +28,13 @@ import numpy as np
 import yaml
 
 from biosym.utils import TrackingData
-
 from biosym.utils.paths import find_repo_root
 
 # sphinx_gallery_start_ignore
 # A gallery module docstring starts with a reStructuredText title.
 # ruff: noqa: D205, D400
-ROOT_DIR = Path(find_repo_root())
 # sphinx_gallery_end_ignore
+ROOT_DIR = Path(find_repo_root())
 DATA_DIR = ROOT_DIR / "example_data"
 
 ###############################################################################
@@ -328,36 +328,50 @@ print(yaml.safe_dump(tracking_config, sort_keys=False))
 #
 # The Dash app runs alongside the local Python optimization and stops when that
 # Python process exits. The published GitLab Pages tutorial contains the YAML
-# example and its explanation. ``solve(visualize=True)`` separately controls the
-# stick-figure visualization of the solution.
+# example and its explanation. Below we keep logging enabled and disable the
+# dashboard so the example also runs during a headless documentation build.
+# The solution animation is created separately after solving.
 
 ###############################################################################
 # Run a standing and walking optimization
 # ---------------------------------------
 #
 # The walking YAML initializes from a saved standing solution. Generate that
-# solution with the matching model in ``tests/collocation/standing2d.yaml`` first, then
-# construct the walking problem. Run the following code from the repository
-# root when ready to solve; the tutorial's data-preparation sections above can
-# be used independently to inspect a new dataset.
-#
-# .. code-block:: python
-#
-#    from biosym.ocp.collocation import Collocation
-#
-#    standing = Collocation("tests/collocation/standing2d.yaml")
-#    standing_solution = standing.solve(visualize=False)
-#
-#    walking = Collocation("tests/collocation/walking2d_tracking.yaml")
-#    walking_solution = walking.solve(visualize=True)
+# solution with the matching model in ``tests/collocation/standing2d.yaml``
+# first, then construct the walking problem using the configuration loaded
+# above. Both solves run without visualization so playback does not contribute
+# to their measured runtimes. The walking problem reuses the standing model.
+# Set ``launch_dashboard`` back to ``True`` to inspect the live iteration plots.
+# We save this example's solutions under ``examples/_results/tracking`` and
+# point the walking initial guess at the standing solution written there.
+
+from biosym.ocp.collocation import Collocation
+
+# sphinx_gallery_start_ignore
+# Sphinx-Gallery changes the working directory before each code block; the
+# paths inside the YAML configurations are relative to the repository root.
+# sphinx_gallery_end_ignore
+os.chdir(ROOT_DIR)
+results_dir = ROOT_DIR / "examples" / "_results" / "tracking"
+standing = Collocation(str(ROOT_DIR / "tests" / "collocation" / "standing2d.yaml"))
+standing.settings["settings"]["output"]["file"] = str(results_dir / "standing2d.pkl")
+standing_solution = standing.solve(visualize=False)
+
+config["settings"]["launch_dashboard"] = False
+config["settings"]["output"]["file"] = str(results_dir / "walking_tracking.pkl")
+config["initial_guess"]["file"] = str(results_dir / "standing2d.pkl")
+walking = Collocation(standing.model, config)
+walking_solution = walking.solve(visualize=False)
+
+###############################################################################
+# Inspect the optimization history
+# --------------------------------
 #
 # With logging enabled, inspect the recorded values after solving and optionally
 # export them to CSV. The logger keeps this history in memory until it is saved:
 #
 # .. code-block:: python
 #
-#    history = walking.iteration_logger.get_dataframe()
-#    print(history.tail())
 #    history.to_csv("walking_iterations.csv", index=False)
 #
 # Both YAML files currently use the same gait model. Keep their models
@@ -366,3 +380,43 @@ print(yaml.safe_dump(tracking_config, sort_keys=False))
 # must also include the markers requested by ``track_markers``. Output
 # locations, solver tolerances, and optimization bounds are configured in the
 # YAML files alongside the tracking options.
+
+history = walking.iteration_logger.get_dataframe()
+print(history.tail())
+
+###############################################################################
+# Animate the tracked walking motion
+# -----------------------------------
+#
+# The stick figure shows the optimized half gait cycle at quarter speed, with
+# simulated markers in red and experimental markers in green. Passing the
+# walking problem lets the visualizer retrieve its shared tracking data.
+# Keeping the animation object allows Sphinx-Gallery to embed a video directly
+# in this page.
+
+from biosym.results import stickfigure
+
+walking_animation = stickfigure.plot_stick_figure(
+    walking.model,
+    (walking_solution.states, walking_solution.globals),
+    problem=walking,
+    notebook=None,
+    show=False,
+    playback_speed=0.25,
+)
+
+###############################################################################
+# Optimization runtime
+# ---------------------
+#
+# ``wall_time_solve`` records the elapsed wall-clock time inside IPOPT for each
+# solve, including any JAX compilation triggered there. The total below adds
+# the standing and walking solve times; data preparation, model loading,
+# problem setup, plotting, and animation rendering are excluded.
+
+standing_runtime = standing_solution.info["wall_time_solve"]
+walking_runtime = walking_solution.info["wall_time_solve"]
+print(f"Standing optimization runtime: {standing_runtime:.2f} s")
+print(f"Walking optimization runtime: {walking_runtime:.2f} s")
+print(f"Total optimization runtime: {standing_runtime + walking_runtime:.2f} s")
+plt.show()
