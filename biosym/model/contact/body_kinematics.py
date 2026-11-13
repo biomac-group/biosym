@@ -54,13 +54,24 @@ class BodyKinematics:
         model.rigid_bodies, and the constants layout (g, mass, inertia, com,
         offset) used by constants.filter('model').to_array().
 
+    bodies : iterable of str, optional
+        The bodies whose poses are needed. Only these and their ancestors are
+        evaluated; every other body is output with the identity rotation and a
+        zero origin, so the output layout (and every index into it) stays the
+        one of the whole model. Default: all bodies. The unused bodies cannot
+        be pruned by JAX itself (they are stacked into one array before the
+        caller picks rows), and on large models they dominate the compile time
+        of anything differentiated through the kinematics: MyoFullBody's feet
+        need 11 of its 69 bodies.
+
     Attributes
     ----------
     body_names : list of str
         Bodies in output order (model.rigid_bodies order).
     """
 
-    def __init__(self, model):
+    def __init__(self, model, bodies=None):
+        needed_bodies = bodies
         bodies = list(model.dicts["bodies"])
         names = [b["name"] for b in bodies]
         q_names = list(model.coordinates.names)
@@ -127,11 +138,40 @@ class BodyKinematics:
                 "offset_idx": np.arange(off0 + 3 * i, off0 + 3 * i + 3),
                 "slides": slides,
                 "hinges": hinges,
+                "needed": True,
             })
 
         self.body_names = list(model.rigid_bodies.keys())
         self._out = np.array([slot[names.index(n)] for n in self.body_names], dtype=np.int32)
         self.n_bodies = len(self.body_names)
+        if needed_bodies is not None:
+            self.restrict(needed_bodies)
+
+    def restrict(self, bodies):
+        """
+        Evaluate only ``bodies`` and their ancestors from now on (see the ``bodies`` argument of the constructor).
+
+        Parameters
+        ----------
+        bodies : iterable of str
+            Names of the bodies whose poses are needed; ``None`` evaluates all bodies again.
+        """
+        if bodies is None:
+            for s in self._spec:
+                s["needed"] = True
+            return
+        unknown = sorted(set(bodies) - set(self.body_names))
+        if unknown:
+            raise ValueError(f"BodyKinematics: unknown bodies {unknown}.")
+        needed = set()
+        stack = [int(self._out[self.body_names.index(n)]) for n in bodies]
+        while stack:
+            k = stack.pop()
+            if k >= 0 and k not in needed:
+                needed.add(k)
+                stack.append(self._spec[k]["parent"])
+        for k, s in enumerate(self._spec):
+            s["needed"] = k in needed
 
     def index(self, body_name):
         """Position of `body_name` in the output arrays."""
@@ -150,10 +190,16 @@ class BodyKinematics:
         -------
         R : (n_bodies, 3, 3)  vectors in body coordinates -> ground coordinates
         p : (n_bodies, 3)     body origins in the ground frame
+                              (identity and zero for a body that is not needed,
+                              see the ``bodies`` argument of the constructor)
         """
         eye = jnp.eye(3, dtype=q.dtype)
         R, p = [], []
         for s in self._spec:
+            if not s.get("needed", True):
+                R.append(eye)
+                p.append(jnp.zeros(3, dtype=q.dtype))
+                continue
             off = consts[s["offset_idx"]]
             for qi, axis, poly in s["slides"]:
                 off = off + s["joint_rotation"] @ (axis * _coordinate_value(q, qi, poly))

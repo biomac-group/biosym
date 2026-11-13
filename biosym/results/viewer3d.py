@@ -292,6 +292,40 @@ def muscle_paths(osim_file):
     return out
 
 
+def load_model_visuals(path):
+    """
+    Meshes and muscle lines of a model that comes with its own visuals file (not an OpenSim ``.osim``).
+
+    Parameters
+    ----------
+    path : str or Path
+        ``.npz`` file named by ``additional_parameters.visuals.file`` of the model yaml, with the arrays
+        ``mesh_names``, ``mesh_bodies``, ``mesh_v_end``, ``mesh_f_end`` (cumulative ends), ``vertices`` (body frame),
+        ``faces`` (local to each mesh), ``muscle_names``, ``muscle_end`` (cumulative ends), ``point_bodies`` and ``points``
+        (path points in their body frames).
+
+    Returns
+    -------
+    tuple
+        ``(meshes, muscles)`` in the formats of `load_model_meshes` and `muscle_paths`; the muscles keep the order of the
+        file, which is the order of the model's muscles.
+    """
+    z = np.load(path, allow_pickle=False)
+    meshes = []
+    for i, (name, body) in enumerate(zip(z["mesh_names"], z["mesh_bodies"])):
+        v0, v1, f0, f1 = z["mesh_v_end"][i], z["mesh_v_end"][i + 1], z["mesh_f_end"][i], z["mesh_f_end"][i + 1]
+        meshes.append({"name": str(name), "body": str(body), "vertices": z["vertices"][v0:v1],
+                       "faces": z["faces"][f0:f1]})
+    muscles = []
+    for i, name in enumerate(z["muscle_names"]):
+        a, b = z["muscle_end"][i], z["muscle_end"][i + 1]
+        bodies, points = [str(x) for x in z["point_bodies"][a:b]], z["points"][a:b].astype(float)
+        if len(points) < 2:      # keeps the muscle order (and so the activation columns); drawn as a point
+            bodies, points = (bodies or [str(z["mesh_bodies"][0])]) * 2, np.zeros((2, 3)) if not len(points) else np.repeat(points, 2, axis=0)
+        muscles.append({"name": str(name), "bodies": bodies, "points": points})
+    return meshes, muscles
+
+
 def periodic_symmetry(settings):
     """
     Whether a saved problem is a half cycle, and which coordinates its mirror negates.
@@ -543,12 +577,23 @@ def arrow_mesh(base, vector, shaft_radius=0.011, head_radius=0.034, head_length=
 def _muscle_activation(states, model):
     """Muscle activations ``(nodes, n_muscles)`` and names of a solution, or ``(None, None)``.
 
-    The muscles lead the actuator state block as ``[Lce, a, e]`` of every muscle, in the order
-    of the OpenSim file; anything else (no file, a different block size) gives no activation.
+    The muscle member of the model's actuator model gives the names (its order) and the columns of the activations
+    (``idx["a"]``, offset by the member's start in a composite actuator block). Models without such a member fall back to
+    the layout of an OpenSim file, ``[Lce, a, e]`` of every muscle in file order; anything else gives no activation.
     """
-    osim = getattr(model, "osim_file", None)
     block = getattr(states, "actuator_model", None)
-    if osim is None or block is None or np.ndim(block) != 2:
+    if block is None or np.ndim(block) != 2:
+        return None, None
+    actuator = getattr(model, "actuator_model", None)
+    for member in getattr(actuator, "models", None) or ([actuator] if actuator is not None else []):
+        idx = getattr(member, "idx", None)
+        names = getattr(member, "names", None)
+        if idx is not None and "a" in idx and names is not None and hasattr(member, "muscle_constants"):
+            cols = getattr(member, "_state_start", 0) + np.asarray(idx["a"], dtype=int)
+            if cols.max() < np.shape(block)[1]:
+                return np.clip(np.asarray(block, dtype=float)[:, cols], 0.0, 1.0), list(names)
+    osim = getattr(model, "osim_file", None)
+    if osim is None:
         return None, None
     names = [m["name"] for m in muscle_paths(osim)]
     n = len(names)
@@ -727,7 +772,8 @@ class Viewer:
             self._segment_muscle = np.array([k for k in range(len(usable)) for _ in range(sizes[k + 1] - sizes[k] - 1)])
             act = None if activation is None else np.asarray(activation, float)
             if act is not None and act.shape[1] == len(muscles):
-                keep = [i for i, m in enumerate(muscles) if m in usable]
+                kept = {id(m) for m in usable}
+                keep = [i for i, m in enumerate(muscles) if id(m) in kept]
                 act = act[:, keep]
             else:
                 act = None
@@ -757,6 +803,12 @@ class Viewer:
             self.lock = self.server.gui.add_checkbox("Lock pelvis", True)
             self.show_spheres = self.server.gui.add_checkbox("Contact spheres", True)
             self.show_muscles = self.server.gui.add_checkbox("Muscles", self._muscle_ends is not None)
+            # Activation that is drawn fully red. Effort-optimal solutions activate many muscles a little (median of a
+            # few percent), which a fixed 0-1 scale shows as grey; the default is the solution's largest activation.
+            peak = 1.0 if self._activation is None else float(np.max(self._activation))
+            self.muscle_scale = self.server.gui.add_slider(
+                "Activation for red", min=0.01, max=1.0, step=0.01,
+                initial_value=float(np.clip(np.ceil(peak * 100) / 100, 0.01, 1.0)))
             self.show_forces = self.server.gui.add_checkbox("Force vectors", self._feet is not None)
             self._camera = self.server.gui.add_button_group("Camera", tuple(self.PRESETS))
 
@@ -800,8 +852,9 @@ class Viewer:
             if self.show_muscles.value:
                 body = self._muscle_bodies
                 world = self.p[k, body] + np.einsum("nij,nj->ni", self.R[k, body], self._muscle_local) - d
-                a = np.full(self._n_muscles, 0.5) if self._activation is None else self._activation[k]
-                rgb = (1.0 - a[:, None]) * self.MUSCLE_REST + a[:, None] * self.MUSCLE_ACTIVE
+                a = np.full(self._n_muscles, 0.5) if self._activation is None else \
+                    np.clip(self._activation[k] / max(float(self.muscle_scale.value), 1e-6), 0.0, 1.0)
+                rgb =(1.0 - a[:, None]) * self.MUSCLE_REST + a[:, None] * self.MUSCLE_ACTIVE
                 self._muscle_handle.points = world[self._muscle_ends].astype(np.float32)
                 self._muscle_handle.colors = np.repeat(rgb[self._segment_muscle][:, None, :], 2, axis=1).astype(np.uint8)
         if self._feet is not None:
@@ -910,6 +963,29 @@ def save_still(model, q, path, meshes=None, frame=0, views=("side", "front", "to
     return Path(path)
 
 
+def model_geometry(model, geometry_dir=None):
+    """
+    Meshes and muscle lines of a model: from its visuals file when the model yaml names one, else from its OpenSim file.
+
+    Parameters
+    ----------
+    model : BiosymModel
+    geometry_dir : str or Path, optional
+        Mesh folder of an OpenSim model; found next to the model when omitted.
+
+    Returns
+    -------
+        ``(meshes, muscles)``; empty meshes give the stick figure, ``muscles`` None when there are none.
+    """
+    visuals = getattr(model, "visuals_file", None)
+    if visuals:
+        return load_model_visuals(visuals)
+    osim = getattr(model, "osim_file", None)
+    folder = find_geometry_dir(osim, geometry_dir)
+    meshes = load_model_meshes(osim, folder) if folder is not None and osim else []
+    return meshes, (muscle_paths(osim) if osim else None)
+
+
 def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym",
                   settings=None, open_browser=True, force_vectors=True, force_scale=0.4):
     """
@@ -945,9 +1021,7 @@ def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block
         The viewer when ``block`` is False.
     """
     q, t, meta = motion_from_solution(solution, model, cycles, settings)
-    folder = find_geometry_dir(getattr(model, "osim_file", None), geometry_dir)
-    meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
-    muscles = muscle_paths(model.osim_file) if getattr(model, "osim_file", None) else None
+    meshes, muscles = model_geometry(model, geometry_dir)
     viewer = Viewer(model, q, t, meshes, port=port, title=title, muscles=muscles,
                     activation=meta.get("activation"),
                     wrench=meta.get("wrench") if force_vectors else None, wrench_bodies=meta.get("wrench_bodies"),
@@ -990,8 +1064,7 @@ def main(argv=None):
     model = BiosymModel(args.model or saved[2]["settings"]["model"], compile_eom=False, fit_muscle_paths=False)
     if args.still:
         q, _, _ = motion_from_solution(saved[0], model, args.cycles, saved[2])
-        folder = find_geometry_dir(getattr(model, "osim_file", None), args.geometry)
-        meshes = load_model_meshes(model.osim_file, folder) if folder is not None and model.osim_file else []
+        meshes, _ = model_geometry(model, args.geometry)
         print("wrote", save_still(model, q, args.still, meshes, args.frame))
         return
     view_solution(model, saved[0], cycles=args.cycles, geometry_dir=args.geometry,

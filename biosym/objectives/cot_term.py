@@ -41,8 +41,12 @@ class Objective(BaseObjective):
     problem is evaluated over all ``nnodes_dur - 1`` intervals, the last one ending
     on the wrap node, with ``h = dur / (nnodes_dur - 1)``.
 
-    Needs a periodic problem with a ``speed`` global and a Thelen2003 muscle
-    model (the contractile-element force-length width is read from it).
+    Needs a periodic problem with a ``speed`` global and a Hill-type muscle
+    model (the contractile-element force-length width is read from it). A
+    rigid-tendon `MujocoMuscle` has no fibre-length state: its ``get_lce`` gives
+    the fibre length and velocity from ``q`` and ``qd`` (analytic velocity, at the
+    start of each interval), the force is its active force ``fmax a FL FV``, and
+    ``gamma`` is matched to MuJoCo's force-length curve (see its module docstring).
 
     Parameters
     ----------
@@ -81,14 +85,18 @@ class Objective(BaseObjective):
         self.fmax = jnp.asarray(mc["fmax"]).reshape(-1)
         self.lceopt = jnp.asarray(mc["lceopt"]).reshape(-1)
         self.width = jnp.sqrt(jnp.asarray(mc["gamma"]).reshape(-1))
-        self.FT = jnp.asarray(metabolics.fast_twitch_fractions(member.names), dtype=float)
+        if "fast_twitch_fraction" in mc:           # the muscle model carries its fibre types (MujocoMuscle: ``fasttwitch``)
+            self.FT = jnp.asarray(mc["fast_twitch_fraction"], dtype=float).reshape(-1)
+        else:
+            self.FT = jnp.asarray(metabolics.fast_twitch_fractions(member.names), dtype=float)
         if kwargs.get("fast_twitch") is not None:
             self.FT = jnp.full_like(self.FT, float(kwargs["fast_twitch"]))
         self.lengthening_heat = bool(kwargs.get("lengthening_heat", True))
         alpha0 = jnp.asarray(mc["alpha0"]).reshape(-1)
         self.sin_a0 = jnp.sin(alpha0)
         self.penn = alpha0 >= 0.01          # the toolbox treats smaller angles as unpennated
-        self.lce_idx = np.asarray(member.idx["Lce"])
+        self.rigid_tendon = callable(getattr(member, "get_lce", None))
+        self.lce_idx = None if self.rigid_tendon else np.asarray(member.idx["Lce"])
         self.a_idx = np.asarray(member.idx["a"])
         self.e_idx = np.asarray(member.idx["e"]) if "e" in member.idx else None
         self.vmax = jnp.asarray(mc["vmax"]).reshape(-1) if "vmax" in mc else None
@@ -108,6 +116,7 @@ class Objective(BaseObjective):
             "mass": self.mass,
             "gravity": self.gravity,
             "epsilon": self.epsilon,
+            "rigid_tendon": self.rigid_tendon,
             "metabolic_model": self.metabolic_model,
             "lengthening_heat": self.lengthening_heat,
             "exponent": self.exponent,
@@ -153,22 +162,28 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     st = states[:n]
     h = jnp.ravel(globals_.dur)[0] / (n - 1)
     act_states = st.actuator_model[:, s0:s1]
-    lce = act_states[:, lce_idx]
     act = act_states[:, a_idx]
-
-    # The toolbox's muscle state s: contraction length along the tendon.
-    s = jnp.where(penn, jnp.sqrt(jnp.maximum(lce**2 - sin_a0**2, 0.0)), lce)
-    s_dot = (s[1:] - s[:-1]) / h                                  # forward difference, as statesd
-    cos_p = jnp.where(penn, s[:-1] / lce[:-1], 1.0)
-    lce_dot = s_dot * cos_p                                       # gait3d.c: Lcedot = sdot * cosp
 
     cur = st[:n - 1]
     cur = cur.replace(actuator_model=act_states[:n - 1])
     consts = settings["constants"]
     consts = consts.replace(actuator_model=consts.actuator_model[..., c0:c1])
-    F_bio = member.muscle_equations(cur, lce_dot, consts, model)[0].T   # (nodes, muscles)
-    # biosym: Fmax (a F1 F2 + 0.001 Lcedot) cos(alpha); the toolbox's forceCE: Fmax (a F1 F2 cos(alpha) + 0.001 sdot)
-    F_ce = F_bio + fmax * 1e-3 * (s_dot - lce_dot * cos_p)
+    if info["rigid_tendon"]:
+        # no fibre-length state: length and velocity from q, qd; contractile force = active force (no passive part)
+        lce_nodes, lce_dot_nodes = member.get_lce(cur)
+        s, s_dot = lce_nodes.T, lce_dot_nodes.T                   # (intervals, muscles); no pennation
+        F_ce = member.muscle_equations(cur, None, consts, model)[0].T
+        s = jnp.concatenate([s, s[-1:]])                          # padded: the energy model reads s[:-1]
+    else:
+        lce = act_states[:, lce_idx]
+        # The toolbox's muscle state s: contraction length along the tendon.
+        s = jnp.where(penn, jnp.sqrt(jnp.maximum(lce**2 - sin_a0**2, 0.0)), lce)
+        s_dot = (s[1:] - s[:-1]) / h                              # forward difference, as statesd
+        cos_p = jnp.where(penn, s[:-1] / lce[:-1], 1.0)
+        lce_dot = s_dot * cos_p                                   # gait3d.c: Lcedot = sdot * cosp
+        F_bio = member.muscle_equations(cur, lce_dot, consts, model)[0].T   # (nodes, muscles)
+        # biosym: Fmax (a F1 F2 + 0.001 Lcedot) cos(alpha); the toolbox's forceCE: Fmax (a F1 F2 cos(alpha) + 0.001 sdot)
+        F_ce = F_bio + fmax * 1e-3 * (s_dot - lce_dot * cos_p)
 
     if info["metabolic_model"] == "umberger":
         # post-processing model of the toolbox (not smooth): needs the excitation state and vmax

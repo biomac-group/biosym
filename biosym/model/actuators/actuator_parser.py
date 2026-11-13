@@ -214,7 +214,8 @@ def configure_from_cfg(cfg, definition_file_yaml=None):
     Apply the `additional_parameters.actuators` block of a model yaml before anything is parsed.
 
     Sets the muscle model (`muscle_model`, `muscle_data`; for `gait3d` the data is made when missing, see
-    `gait3d_muscle_data`, optionally with `max_contraction_velocity`) and the Millard2012 state bounds (`state_bounds`).
+    `gait3d_muscle_data`, optionally with `max_contraction_velocity`), the Millard2012 state bounds (`state_bounds`) and
+    whether `MujocoMuscle` has MuJoCo's activation dynamics (`activation_dynamics`, default true).
     Both are class/module level, so an absent entry resets them to their defaults and nothing leaks between models.
 
     Parameters
@@ -231,6 +232,8 @@ def configure_from_cfg(cfg, definition_file_yaml=None):
     if unknown:
         raise ValueError(f"additional_parameters.actuators.state_bounds: unknown keys {sorted(unknown)}")
     millard2012.Millard2012.state_bounds = {k: float(v) for k, v in bounds.items()}
+    # MujocoMuscle: MuJoCo's activation dynamics with an excitation state (default), or a free activation
+    mujoco_muscle.MujocoMuscle.activation_dynamics = bool(muscles_cfg.get("activation_dynamics", True))
     data = None
     if muscles_cfg.get("muscle_model") == "gait3d":
         data = _gait3d_muscle_data(cfg, muscles_cfg, definition_file_yaml)
@@ -292,11 +295,70 @@ def _read_xml_coordinate(el):
         cmin, cmax, gear = float(el.get("min", -1e4)), float(el.get("max", 1e4)), 1.0
     return {"name": el.get("name"), "joint": el.get("joint"), "min": cmin, "max": cmax, "optimal_force": gear}
 
+def _read_xml_mujoco_muscle(el):
+    """
+    Read one ``<mujoco_muscle>`` element into the muscle dict `MujocoMuscle` takes.
+
+    Attributes: ``name``, ``fmax``, ``lengthrange`` (two values), and optionally ``range``, ``lmin``, ``lmax``,
+    ``vmax``, ``fpmax``, ``fvmax``, ``tact``, ``tdeact``. Attributes left out are filled from the file's
+    ``<default><mujoco_muscle>`` by the builder, else MuJoCo's defaults apply. The path is a child
+    ``<path length0= coords= lower= upper= exponents= coeffs=>``: the length with the crossed coordinates at zero, the
+    crossed coordinates, their fitted ranges, the exponents (``n_terms x n_coords``, row-major) and the coefficients of
+    the polynomial in the coordinates.
+    """
+    path = el.find("path")
+    if path is None:
+        raise ValueError(f"<mujoco_muscle name='{el.get('name')}'> has no <path>.")
+    coords = (path.get("coords") or "").split()
+    coeffs = [float(x) for x in (path.get("coeffs") or "").split()]
+    exponents = [int(x) for x in (path.get("exponents") or "").split()]
+    k = len(coords)
+    if len(exponents) != k * len(coeffs):
+        raise ValueError(f"<mujoco_muscle name='{el.get('name')}'>: {len(exponents)} exponents for {len(coeffs)} terms "
+                         f"of {k} coordinates.")
+    lower = [float(x) for x in (path.get("lower") or "").split()]
+    upper = [float(x) for x in (path.get("upper") or "").split()]
+    fit = {"L0": float(path.get("length0")), "coords": coords, "q0": [0.0] * k,
+           "exponents": [exponents[t * k:(t + 1) * k] for t in range(len(coeffs))], "coeffs": coeffs,
+           "ranges": {c: [lo, hi] for c, lo, hi in zip(coords, lower, upper)}}
+    params = {"_fitted_path": fit}
+    for key, value in el.attrib.items():
+        if key == "name":
+            continue
+        values = [float(x) for x in value.split()]
+        params[key] = values if key in ("lengthrange", "range", "bias_range") else values[0]
+    return {"name": el.get("name"), "parameters": params}
+
+
+def _build_mujoco_muscle(items, joints, joint_names, defaults):
+    """Build a `MujocoMuscle` from the read elements, filling attributes they leave out from ``<default>``."""
+    if _MUSCLE_MODEL["name"] is not None:
+        raise ValueError(f"additional_parameters.actuators.muscle_model: {_MUSCLE_MODEL['name']!r} replaces the muscles of "
+                         "OpenSim models only. The muscles of a MuJoCo model are MujocoMuscle (rigid tendon, MuJoCo's "
+                         "curves) and cannot be rerouted to another muscle model: remove muscle_model from the yaml.")
+    fill = {}
+    element = defaults.find("mujoco_muscle") if defaults is not None else None
+    if element is not None:
+        fill = _read_xml_mujoco_muscle_defaults(element)
+    items = [{**m, "parameters": {**fill, **m["parameters"]}} for m in items]
+    return mujoco_muscle.MujocoMuscle(items, joint_names)
+
+
+def _read_xml_mujoco_muscle_defaults(el):
+    """Attributes of a ``<default><mujoco_muscle>`` element as parameter values."""
+    out = {}
+    for key, value in el.attrib.items():
+        values = [float(x) for x in value.split()]
+        out[key] = values if key in ("lengthrange", "range", "bias_range") else values[0]
+    return out
+
+
 _XML_READERS = {
     "CoordinateActuator": (("motor", "general"), _read_xml_coordinate),
     # hill_2d's reader passes the raw <muscle> element straight through, since
     # Hill2d's unchanged constructor consumes the elements directly.
     "hill_2d":            (("muscle",),          lambda el: el),
+    "mujoco_muscle":      (("mujoco_muscle",),   _read_xml_mujoco_muscle),
 }
 
 
@@ -313,6 +375,7 @@ _ACTUATOR_BUILDERS = {
     "Millard2012EquilibriumMuscle":  lambda items, joints, jn, defaults: millard2012.Millard2012(items, jn),
     "Thelen2003Muscle":              lambda items, joints, jn, defaults: _build_osim_thelen(items, jn),
     "DeGrooteFregly2016Muscle":      lambda items, joints, jn, defaults: degroote2016.DeGroote2016(items, jn),
+    "mujoco_muscle":                 _build_mujoco_muscle,
 }
 
 

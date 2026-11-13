@@ -293,6 +293,11 @@ class BiosymModel:
                         from biosym.model.actuators.actuator_models import millard2012
 
                         millard2012.Millard2012.fast_torque_jacobian = bool(actuators_cfg["fast_torque_jacobian"])
+                if "visuals" in cfg["model"]["additional_parameters"]:
+                    # meshes and muscle lines for the viewer of a model that has no .osim (`viewer3d.load_model_visuals`);
+                    # only the path is kept, so the cached model stays small
+                    self.visuals_file = os.path.join(
+                        os.path.dirname(definition_file), cfg["model"]["additional_parameters"]["visuals"]["file"])
                 if "joints" in cfg["model"]["additional_parameters"]:
                     # Two schemas share this block. Global defaults (jointK2, jointD,
                     # exclude) are applied after _create_dictionaries() builds the
@@ -944,7 +949,11 @@ class BiosymModel:
                     body_frame,
                 )
                 mass_center_point.set_pos(body_origin, com_pos)
-                mass_center_point.v2pt_theory(body_origin, self.ground_frame, body_frame)
+                # The ground velocity of the mass centre is only needed by Kane's method (compile_eom). Setting it here
+                # differentiates the whole chain above the body, which takes many minutes for deep trees (MS-Human-700's
+                # hands sit 12 hinges below the pelvis); without compile_eom sympy derives it on demand, if ever asked.
+                if self.compile_eom:
+                    mass_center_point.v2pt_theory(body_origin, self.ground_frame, body_frame)
                 self.mass_centers[body_name] = mass_center_point
 
                 # set inertia tensor

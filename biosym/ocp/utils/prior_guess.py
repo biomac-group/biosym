@@ -77,7 +77,34 @@ def prior_columns(model, prior):
     return cols, knees
 
 
-def optimise_pose_on_prior(model, q_lo, q_hi, rng, maxiter=500, prior=None):
+def mapped_columns(model, coordinate_map, q_lo, q_hi, rng):
+    """
+    Find the coordinates a prior coordinate map depends on, the pelvis excluded.
+
+    Parameters
+    ----------
+    model : BiosymModel
+        Model of the standing problem.
+    coordinate_map : callable
+        One node's coordinate vector to the 23 prior coordinates (``state_prior_term.Objective.coordinate_map``).
+    q_lo, q_hi : array-like of float
+        Bounds of the model's coordinates; the dependence is probed at random points inside them.
+    rng : numpy.random.Generator
+        Source of the probe points.
+
+    Returns
+    -------
+        Positions (``numpy.ndarray`` of int) of the non-pelvis coordinates with a nonzero derivative of the map.
+    """
+    jac = jax.jit(jax.jacfwd(coordinate_map))
+    used = np.zeros(len(q_lo), dtype=bool)
+    for _ in range(3):
+        used |= np.any(np.abs(np.asarray(jac(jnp.asarray(rng.uniform(q_lo, q_hi))))) > 0, axis=0)
+    names = coordinate_names(model)
+    return np.array([i for i in np.flatnonzero(used) if not names[i].startswith("pelvis_")], dtype=int)
+
+
+def optimise_pose_on_prior(model, q_lo, q_hi, rng, maxiter=500, prior=None, coordinate_map=None):
     """
     Optimise joint angles and foot forces on the learned state prior, with zero joint velocities.
 
@@ -97,6 +124,11 @@ def optimise_pose_on_prior(model, q_lo, q_hi, rng, maxiter=500, prior=None):
         L-BFGS-B iteration limit.
     prior : dict, optional
         Loaded prior; ``load_state_prior()`` when omitted.
+    coordinate_map : callable, optional
+        For a model whose coordinates are not the prior's: one node's coordinate vector to the 23 prior coordinates in
+        the gait3d convention (``state_prior_term.Objective.coordinate_map`` of the model's prior objective). The
+        optimisation then runs over the model's own coordinates the map depends on (`mapped_columns`); the others stay
+        at zero. Default: the prior's coordinates by name.
 
     Returns
     -------
@@ -104,16 +136,28 @@ def optimise_pose_on_prior(model, q_lo, q_hi, rng, maxiter=500, prior=None):
         ``q`` (full coordinate vector), ``force`` (the four force features), ``nll_start`` and ``nll_end``.
     """
     prior = prior if prior is not None else state_prior.load_state_prior()
-    cols, knees = prior_columns(model, prior)
     params, meta = prior["params"], prior["meta"]
-    n = len(cols)
-    sign = np.ones(n)
+    n_prior = len(prior["coord_names"])
+    knees = [prior["coord_names"].index(k) for k in prior["knee_names"]]
+    sign = np.ones(n_prior)
     sign[knees] = -1.0       # the prior counts knee flexion positive
+    n_q = len(coordinate_names(model))
+    if coordinate_map is None:
+        cols, _ = prior_columns(model, prior)
+
+        def to_prior(q_cols):
+            return q_cols
+    else:
+        cols = mapped_columns(model, coordinate_map, q_lo, q_hi, rng)
+
+        def to_prior(q_cols):
+            return coordinate_map(jnp.zeros(n_q, dtype=q_cols.dtype).at[jnp.asarray(cols)].set(q_cols))
+    n = len(cols)
     lo = np.concatenate([np.asarray(q_lo)[cols], [b[0] for b in FORCE_BOUNDS]])
     hi = np.concatenate([np.asarray(q_hi)[cols], [b[1] for b in FORCE_BOUNDS]])
 
     def nll(v):
-        features = jnp.concatenate([v[:n] * sign, jnp.zeros(n), v[n:]])
+        features = jnp.concatenate([to_prior(v[:n]) * sign, jnp.zeros(n_prior), v[n:]])
         return state_prior.nll_per_node(features[None, :], params, meta)[0]
 
     value_and_grad = jax.jit(jax.value_and_grad(nll))
@@ -284,7 +328,33 @@ def equilibrate_muscles(model, q, activation=SEED_ACTIVATION, n_iter=80):
     return block(lce), float(np.abs(residual(lce)).max()), lce
 
 
-def make_prior_guess(model, settings, guess_template, seed, verbose=True):
+def seed_muscle_states(model, activation=SEED_ACTIVATION):
+    """
+    Actuator state vector with every muscle activation (and excitation, where the model has one) at ``activation``.
+
+    For muscles without fibre-length states (rigid tendon, e.g. ``MujocoMuscle``), which need no equilibrium.
+
+    Parameters
+    ----------
+    model : BiosymModel
+        Model with an ``actuator_model``.
+    activation : float, optional
+        Activation and excitation every muscle is set to.
+
+    Returns
+    -------
+        The model's full ``actuator_model`` state vector (other members zero).
+    """
+    muscles = muscle_model(model)
+    block = np.zeros(model.actuator_model.get_n_states())
+    start = getattr(muscles, "_state_start", 0)
+    for key in ("a", "e"):
+        if key in muscles.idx:
+            block[start + np.asarray(muscles.idx[key])] = activation
+    return block
+
+
+def make_prior_guess(model, settings, guess_template, seed, verbose=True, coordinate_map=None):
     """
     Build the initial guess of one seed: pose on the prior, pelvis height, equilibrated muscles, contact forces.
 
@@ -301,6 +371,9 @@ def make_prior_guess(model, settings, guess_template, seed, verbose=True):
         Seed of ``numpy.random.default_rng``.
     verbose : bool, optional
         Print the stages.
+    coordinate_map : callable, optional
+        Map of the model's coordinates onto the prior's, for a model whose coordinates are not the prior's (see
+        `optimise_pose_on_prior`).
 
     Returns
     -------
@@ -317,7 +390,7 @@ def make_prior_guess(model, settings, guess_template, seed, verbose=True):
     height_index = names.index("pelvis_ty")
     rng = np.random.default_rng(seed)
 
-    pose = optimise_pose_on_prior(model, q_lo, q_hi, rng)
+    pose = optimise_pose_on_prior(model, q_lo, q_hi, rng, coordinate_map=coordinate_map)
     log(f"seed {seed}: prior pose, NLL {pose['nll_start']:.3f} -> {pose['nll_end']:.3f}, "
         f"foot forces [Fy_r, Flat_r, Fy_l, Flat_l] = {np.round(pose['force'], 3)}")
     q = pose["q"]
@@ -326,9 +399,14 @@ def make_prior_guess(model, settings, guess_template, seed, verbose=True):
     q = np.clip(q, q_lo, q_hi)
     log(f"seed {seed}: pelvis_ty {height:.4f} m carries {force:.4f} body weights")
 
-    block, residual, lce = equilibrate_muscles(model, q)
+    if "Lce" in getattr(muscle_model(model), "idx", {}):
+        block, residual, lce = equilibrate_muscles(model, q)
+        log(f"seed {seed}: muscles equilibrated, Lce in [{lce.min():.3f}, {lce.max():.3f}], "
+            f"max |residual| {residual:.1e} F_max")
+    else:       # no fibre states (rigid tendon): nothing to equilibrate
+        block, residual, lce = seed_muscle_states(model), 0.0, None
+        log(f"seed {seed}: muscles have no fibre states, activations set to {SEED_ACTIVATION}")
     block = np.clip(block, act_lo, act_hi)
-    log(f"seed {seed}: muscles equilibrated, Lce in [{lce.min():.3f}, {lce.max():.3f}], max |residual| {residual:.1e} F_max")
 
     guess = guess_template.replace(q=jnp.asarray(q)[None], qd=jnp.zeros_like(guess_template.qd),
                                    actuator_model=jnp.asarray(block)[None],
