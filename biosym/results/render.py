@@ -427,7 +427,8 @@ def prepare_motion(model, solution, cycles=3, geometry_dir=None, settings=None, 
     Parameters
     ----------
     model : BiosymModel
-        Built model (``compile_eom=False`` suffices) whose ``.osim`` file has mesh geometry.
+        Built model (``compile_eom=False`` suffices) with mesh geometry: an ``.osim`` file with its Geometry folder,
+        or a visuals file (``additional_parameters.visuals``, `viewer3d.load_model_visuals`).
     solution : Solution or tuple or str or Path
         See `viewer3d.motion_from_solution`. A pickle written by a solve also provides ``settings``.
     cycles : int, optional
@@ -448,10 +449,10 @@ def prepare_motion(model, solution, cycles=3, geometry_dir=None, settings=None, 
         frame, see `viewer3d.foot_forces`; None without an implicit contact law), body names, rotations ``R`` and origins ``p`` per frame, and ``fps``;
         pass it to `render_motion`, as often as needed.
     """
-    osim = getattr(model, "osim_file", None)
-    folder = viewer3d.find_geometry_dir(osim, geometry_dir) if osim else None
-    if not osim or folder is None:
-        raise ValueError("Rendering needs a model with an .osim file and its Geometry folder.")
+    meshes, model_muscles = viewer3d.model_geometry(model, geometry_dir)
+    if not meshes:
+        raise ValueError("Rendering needs mesh geometry: an .osim file with its Geometry folder, or a visuals file "
+                         "(additional_parameters.visuals in the model yaml).")
     if isinstance(solution, (str, Path)):
         import pickle
 
@@ -464,7 +465,7 @@ def prepare_motion(model, solution, cycles=3, geometry_dir=None, settings=None, 
     names, R, p = viewer3d.body_poses(model, resample(q, t, fps, slowdown))
     muscles, activation = [], None
     if meta.get("activation") is not None:
-        muscles = viewer3d.muscle_paths(osim)
+        muscles = model_muscles or []
         if [m["name"] for m in muscles] == list(meta["muscle_names"]):
             activation = resample(meta["activation"], t, fps, slowdown)
         else:
@@ -475,14 +476,14 @@ def prepare_motion(model, solution, cycles=3, geometry_dir=None, settings=None, 
         w = meta["wrench"]
         w = resample(w.reshape(len(w), -1), t, fps, slowdown).reshape(-1, *w.shape[1:])
         feet = viewer3d.foot_forces(w, p[:, [names.index(b) for b in meta["wrench_bodies"]]], meta["wrench_bodies"])
-    return {"meshes": viewer3d.load_model_meshes(osim, folder), "spheres": viewer3d.contact_spheres(model),
+    return {"meshes": meshes, "spheres": viewer3d.contact_spheres(model),
             "muscles": muscles, "activation": activation, "feet": feet,
             "names": names, "R": R, "p": p, "fps": fps, "dur": meta["dur"], "speed": meta["speed"]}
 
 
 def render_motion(motion, path, size=(1920, 1080), background=DOCS_DARK_BACKGROUND, body_color=_BONE,
                   camera="three_quarter", focal_length=38.0, samples=24, contact_spheres=False,
-                  muscles=False, muscle_radius=0.010, muscle_alpha=0.8, sphere_alpha=0.5,
+                  muscles=False, muscle_radius=0.010, muscle_alpha=0.8, sphere_alpha=0.5, activation_max=None,
                   force_vectors=True, force_scale=0.4, frames_dir=None, still_frame=None, formats=("mp4",), poster=None):
     """
     Render a prepared motion (`prepare_motion`) to a video, or one frame to a PNG, with Blender.
@@ -515,6 +516,9 @@ def render_motion(motion, path, size=(1920, 1080), background=DOCS_DARK_BACKGROU
         interactive viewer (needs ``motion["muscles"]``). One mesh is updated per frame. Default False.
     muscle_radius : float, optional
         Radius of the muscle tubes in metres. Default 0.010.
+    activation_max : float, optional
+        Activation drawn fully red (the scale of the colour map). Default: the largest activation of the motion, since
+        effort-optimal gaits activate most muscles only a few percent, which a fixed 0-1 scale shows as grey.
     muscle_alpha, sphere_alpha : float, optional
         Opacity of the muscles and of the contact spheres.
     force_vectors : bool, optional
@@ -563,6 +567,7 @@ def render_motion(motion, path, size=(1920, 1080), background=DOCS_DARK_BACKGROU
         act = motion.get("activation")
         if act is not None:
             act = np.asarray(act, dtype=float)[:, [i for i, m in enumerate(motion["muscles"]) if any(m is u for u in usable)]]
+        act_scale = 1.0 if act is None else float(activation_max or max(float(np.max(act)), 1e-6))
         mus = _muscle_object(bpy, scene, len(ends), 6, muscle_alpha)
     feet = motion.get("feet") if force_vectors else None
     arrows = _force_object(bpy, scene, len(feet["names"]), 8, FORCE_COLOR) if feet is not None else None
@@ -591,7 +596,7 @@ def render_motion(motion, path, size=(1920, 1080), background=DOCS_DARK_BACKGROU
         if mus is not None:
             world = p[i, body_of] + np.einsum("nij,nj->ni", R[i, body_of], local)               # OpenSim frame
             verts = tube_vertices((world @ _C.T)[ends], muscle_radius)
-            a = np.full(len(usable), 0.5) if act is None else act[i]
+            a = np.full(len(usable), 0.5) if act is None else act[i] / act_scale
             rgb = np.array([_hex_to_linear(c) for c in activation_colors(a)])[seg_muscle]       # linear, per segment
             col = np.concatenate([np.repeat(rgb, 12, axis=0), np.ones((len(rgb) * 12, 1))], axis=1)
             mus.data.vertices.foreach_set("co", verts.astype(np.float32).ravel())

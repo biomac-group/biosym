@@ -153,7 +153,8 @@ class BaseContact(ABC):
         All of it is plain NumPy, baked into the traced functions as
         constants.
         """
-        self._kin = BodyKinematics(model)
+        # Only the bodies that carry geometries (and their ancestors) are walked.
+        self._kin = BodyKinematics(model, bodies=self.bodies)
         for g in self.geometries:
             g.build_kinematics(model, self._kin)
             g._owner = self
@@ -339,6 +340,13 @@ class BaseContact(ABC):
         state = self.__dict__.copy()
         state.pop("_jit_cache", None)
         return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        # models cached before BodyKinematics.restrict existed walk every body; restrict them to the contact bodies
+        kin = self.__dict__.get("_kin")
+        if kin is not None and hasattr(kin, "restrict"):
+            kin.restrict(self.bodies)
 
     def force_fn(self, *args):
         """(n_contrib, 3) force of each contribution, ground frame."""
