@@ -6,11 +6,12 @@ plot_stick_figure(model, (states, globals)) draws a pose (one node) or
 animates a trajectory; biosym.results.save_animation writes it to .png /
 .html / .gif / .mp4. Pass show=False when only saving.
 """
+import warnings
+
+import jax.numpy as jnp
 import matplotlib
 import matplotlib.pyplot as plt
-import warnings
 import numpy as np
-import jax.numpy as jnp
 from matplotlib import animation
 
 from biosym.utils.useful_functions import rotation_matrix_xyz
@@ -80,17 +81,22 @@ def _pad_state_for_fk(model, state):
 
 
 def _extract_fk_vis_data(model, state_sequence, markers_exp=None):
-    """Extract joints (bodies), simulated markers, sites, and experimental markers.
+    """Extract separate body, marker, site, and experimental-marker positions.
 
-    - Bodies and sites are taken from model.run["FK_vis"] (bodies first; if sites exist,
-      they are the last n_sites rows; markers may be present in the middle but we don't rely on it).
-    - Simulated markers are taken from model.run["FK_marker"] when available; otherwise,
-      we fall back to slicing them out of FK_vis between bodies and sites.
-    - Experimental markers (markers_exp) are optional and, when provided, are shaped as (N, 3*n_markers).
+    Parameters
+    ----------
+    model : BiosymModel
+        Model whose ``FK_vis`` rows contain bodies, markers, then sites.
+    state_sequence : sequence
+        Per-frame states or wrappers containing states and constants.
+    markers_exp : array-like, optional
+        Experimental positions with shape ``(frames, 3 * markers)`` in
+        contiguous x, y, and z blocks.
 
-    Returns a dict. For backward-compatibility with the rest of this module:
-    - 'anim_markers' contains SIMULATED MARKER positions over time.
-    - 'site0' contains site positions of the first frame (used for drawing segments to sites).
+    Returns
+    -------
+    dict
+        First-frame positions, per-frame positions, and frame and point counts.
     """
     n_frames = len(state_sequence)
     n_bodies = len(model.dicts.get("bodies", []) or [])
@@ -110,10 +116,10 @@ def _extract_fk_vis_data(model, state_sequence, markers_exp=None):
         s = _pad_state_for_fk(model, s_item.states if hasattr(s_item, "states") else s_item)
         consts = s_item.constants if hasattr(s_item, "constants") else model.default_constants
         arr = fk_vis(s, consts)
-        # Bodies first
-        joints = arr[:n_bodies+n_sites, :] if n_bodies > 0 else arr
-        # Sites as last n_sites rows (robust to presence/absence of markers in arr)
-        joint_frames.append(joints)
+        # FK_vis orders bodies, markers, then visualization sites.
+        joint_frames.append(arr[:n_bodies, :])
+        if n_sites > 0:
+            site_frames.append(arr[-n_sites:, :])
 
         # Markers: prefer dedicated FK_marker; else slice from FK_vis if present
         markers = None
@@ -433,33 +439,40 @@ def _draw_initial_frame(
 
 
 def _gather_connections(model, n_bodies):
-    """Return body-to-body connection index pairs from topology tree."""
+    """Build body and visualization-site connections.
+
+    Parameters
+    ----------
+    model : BiosymModel
+        Model containing the body topology and each site's parent body.
+    n_bodies : int
+        Number of body rows before the visualization-site rows.
+
+    Returns
+    -------
+    numpy.ndarray
+        Integer endpoint pairs with shape ``(connections, 2)``. Site indices
+        start at ``n_bodies``.
+    """
     connections = []
+    body_indices = {body["name"]: i for i, body in enumerate(model.dicts["bodies"])}
+
     def _walk(topology):
         for node in topology:
-            body_name = node["name"]
-            try:
-                body_idx = [b["name"] for b in model.dicts["bodies"]].index(body_name)
-            except ValueError:
+            body_idx = body_indices.get(node["name"])
+            if body_idx is None:
                 continue
             for child in node["children"]:
-                child_name = child["name"]
-                try:
-                    child_idx = [b["name"] for b in model.dicts["bodies"]].index(child_name)
-                except ValueError:
+                child_idx = body_indices.get(child["name"])
+                if child_idx is None:
                     continue
                 connections.append((body_idx, child_idx))
                 _walk([child])
-        for idx, site in enumerate(model.dicts["sites"]):
-            parent_name = site["parent"]
-            site_idx = len(model.dicts["bodies"]) + idx
-            parent_idx = [body["name"] for body in model.dicts["bodies"]].index(
-                parent_name
-            )
-            connections.append((parent_idx, site_idx))
 
     _walk(model.topology_tree)
-    return np.array([c for c in connections])
+    for idx, site in enumerate(model.dicts.get("sites", []) or []):
+        connections.append((body_indices[site["parent"]], n_bodies + idx))
+    return np.asarray(connections, dtype=int).reshape(-1, 2)
 
 
 def _add_segments(ax, case_, non_zero_axes, joint0, site0, connections):
@@ -497,32 +510,46 @@ def _add_segments(ax, case_, non_zero_axes, joint0, site0, connections):
     return segs, np.array(drawn_connections)
 
 
-def _create_update_func(anim_joints, 
-                        anim_markers, 
-                        anim_exp, 
-                        joints_art, 
-                        site_artists, 
-                        exp_artists, 
-                        segments, 
-                        connections,
-                        case_, 
-                        non_zero_axes, 
-                        dt, ax, model,
-                        hascontact, contact_plot_objects, 
-                        hasmuscles, muscle_plot_objects,
-                        notebook=False):
+def _create_update_func(
+    anim_joints,
+    anim_markers,
+    anim_exp,
+    joints_art,
+    site_artists,
+    exp_artists,
+    segments,
+    connections,
+    case_,
+    non_zero_axes,
+    dt,
+    ax,
+    model,
+    hascontact,
+    contact_plot_objects,
+    hasmuscles,
+    muscle_plot_objects,
+    notebook=False,
+    anim_sites=None,
+):
     """Return a Matplotlib FuncAnimation update callback.
 
     For notebook/jshtml mode the returned function accepts the frame index
     directly (``update_indexed(f)``).  For interactive windows it uses
     wall-clock time so pause / speed controls work (``update_timed(_)``).
+
+    Parameters
+    ----------
+    anim_sites : numpy.ndarray, optional
+        Simulated visualization-site positions with shape ``(frames, sites, 3)``
+        used as endpoints for body-to-site segments.
+
+    Returns
+    -------
+    callable
+        Callback that updates the artists for one animation frame.
     """
     n_frames = anim_joints.shape[0]
     n_bodies_local = anim_joints.shape[1]
-
-    # Shared: reference to anim_sites (may be None; captured from outer scope
-    # via the caller – passed explicitly here to avoid relying on closure gaps).
-    anim_sites = None  # populated by caller if needed (not used here directly)
 
     # ── shared draw logic ──────────────────────────────────────────────────
     def _draw_frame(f):
@@ -540,12 +567,12 @@ def _create_update_func(anim_joints,
                 b = anim_joints[f][cidx]
             else:
                 # child is a site (index offset by n_bodies)
-                if anim_exp is None:  # no site data
+                if anim_sites is None:
                     continue
                 sidx = cidx - n_bodies_local
-                if sidx < 0:
+                if sidx < 0 or sidx >= anim_sites.shape[1]:
                     continue
-                b = anim_exp[f][sidx]  # NOTE: anim_exp used as site proxy here (legacy)
+                b = anim_sites[f][sidx]
             if case_ == "2D":
                 segments[i].set_data([[a[non_zero_axes[0]], b[non_zero_axes[0]]], [a[non_zero_axes[1]], b[non_zero_axes[1]]]])
             else:
@@ -911,6 +938,7 @@ def plot_stick_figure(
             hasmuscles,
             muscle_plot_objects,
             notebook=notebook,
+            anim_sites=anim_site_positions,
         )
         # Only add legend for multi-frame animations to avoid clutter in standing
         handles, labels = ax.get_legend_handles_labels()
