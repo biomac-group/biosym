@@ -19,7 +19,7 @@ and a constraint ties the force state to the Hunt-Crossley force law evaluated
 at that algebraic position/velocity. The force could also be computed directly
 from the Hunt-Crossley law, but this showcases how stateful contact forces can 
 be implemented in a custom GC model. Additionally, having stateful GC models 
-might improve jacobian conditioning. 
+might improve jacobian conditioning (but that probably depends on the specific problem).
 """
 import os
 import time

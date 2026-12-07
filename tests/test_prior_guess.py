@@ -65,7 +65,7 @@ def test_pose_on_prior_respects_bounds_and_leaves_pelvis():
 def test_make_prior_guess_assembles_states(monkeypatch):
     names = ["pelvis_ty", "hip"]
     model = _model(names)
-    monkeypatch.setattr(pg, "optimise_pose_on_prior", lambda m, lo, hi, rng: {
+    monkeypatch.setattr(pg, "optimise_pose_on_prior", lambda m, lo, hi, rng, coordinate_map=None: {
         "q": np.array([0.0, 0.1]), "force": np.ones(4), "nll_start": 2.0, "nll_end": 1.0})
     monkeypatch.setattr(pg, "vertical_force_function", lambda m: (lambda q: 2.0 - q[0]))
     bounds = SimpleNamespace(q=np.array([[0.0, -1.0]]), actuator_model=np.zeros((1, 9)))

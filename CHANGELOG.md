@@ -125,6 +125,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Restored develop's pelvis bounds in the shared gait2d model while retaining experimental tracking markers.
 * Preserved variance weighting and prefixed coordinate exclusions for angle tracking, and slope-aware contact visualization with body links.
 
+### Fixed
+
+* Tests: the stubs of `test_cot_term_inputs.py` and `test_prior_guess.py` follow the `rigid_tendon` entry of `cot_term` and the `coordinate_map` argument of `optimise_pose_on_prior`.
+
 ## [0.1.12]
 
 * No changes made, release 0.1.11 was messed up.

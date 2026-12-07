@@ -50,7 +50,7 @@ def test_inputs_are_the_toolbox_ones():
     glob = SimpleNamespace(dur=jnp.array([dur]), speed=jnp.array([1.3]))
     consts = SimpleNamespace(actuator_model=jnp.zeros(0), replace=lambda actuator_model: SimpleNamespace(actuator_model=actuator_model))
     info = {"n_nodes": n, "s_slice": (0, 6), "c_slice": (0, 0), "mass": mass, "gravity": 9.81, "epsilon": eps, "exponent": "log",
-            "metabolic_model": "bhargavaact", "lengthening_heat": True}
+            "metabolic_model": "bhargavaact", "lengthening_heat": True, "rigid_tendon": False}
 
     # The pennated muscle's alpha0 is 0.43 rad but the stub member uses sin(alpha0) = 0.4: keep them equal.
     sin_a0 = np.array([0.4, 0.0])
