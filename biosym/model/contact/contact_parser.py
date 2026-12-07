@@ -1,28 +1,32 @@
 
 """
 Builds contact model(s) from:
-  - XML contact file (the yaml-referenced <ground_contact_model> format),
-    via get_from_xml(file_path)
-  - OpenSim parsed data (parser.data["contact_geometries"] + ["forces"]),
-    via get_from_osim(contact_geometries, forces).
+
+- XML contact file (the yaml-referenced <ground_contact_model> format),
+  via get_from_xml(file_path)
+- OpenSim parsed data (parser.data["contact_geometries"] + ["forces"]),
+  via get_from_osim(contact_geometries, forces).
 
 Both paths normalize into the same intermediate form -- a list of contact
 groups, each (force_law_name, pairs, params) -- then assemble BaseContact
 instances. One group -> the single instance; several -> a MultiContact wrapper,
 so model.py always sees one gc_model.
 
-Extension points are three tables near the top:
+Extension points are three tables near the top::
+
   _GEOMETRY_BUILDERS   : geometry type name      -> builder(geo_dict)
   _OSIM_FORCE_HANDLERS : OpenSim Force type name -> handler(force_dict, geo_objs) -> [groups]
   _FORCE_LAWS          : force-law name          -> constructor(pairs, params)
+
 Adding a geometry, an OpenSim contact-force type, or a force law is a single
 registration in the relevant table -- no control-flow edits.
 
-Defaults:
-  - geometry type missing (xml)      -> ContactPoint
-  - no surface/ground in a group     -> a ContactHalfSpace at global zero
-  - no force law named (xml only)    -> SpringDamper
-  - OSIM geometries with no force    -> inert (no model), matching OpenSim semantics
+Defaults::
+
+  geometry type missing (xml)      -> ContactPoint
+  no surface/ground in a group     -> a ContactHalfSpace at global zero
+  no force law named (xml only)    -> SpringDamper
+  OSIM geometries with no force    -> inert (no model), matching OpenSim semantics
 
 Importing the geometry classes here also triggers the @register_penetration
 decorators (via the contact_geometries package __init__), so the penetration
@@ -33,7 +37,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from biosym.model.contact import base_contact, base_geometry, multi_contact
+from biosym.model.contact import base_contact, base_geometry, implicit_contact, multi_contact
 from biosym.model.contact.contact_geometries import *
 from biosym.model.contact.contact_models import *
 
@@ -192,7 +196,22 @@ def get_from_xml(file_path, body_weight=None):
     stateful_constructor = _STATEFUL_MODELS.get(root.get("type"))
     if stateful_constructor is not None:
         return stateful_constructor(root)
-    return _assemble(_parse_xml(file_path))
+    contact = _assemble(_parse_xml(file_path))
+    application_point = root.get("application_point")
+    if application_point is not None:
+        # where the contact force acts: "contact" (default, midway into the overlap) or "center" (the sphere centre, as in
+        # the BioMAC toolbox); see BaseContact
+        value = application_point.strip().lower()
+        if value not in ("contact", "center"):
+            raise ValueError(f"application_point must be 'contact' or 'center', got {application_point!r}")
+        for member in getattr(contact, "models", None) or [contact]:
+            member.application_point = value
+    if str(root.get("implicit", "false")).lower() in ("true", "1", "yes"):
+        # contact forces as decision variables tied to the law by constraints (see implicit_contact)
+        contact = implicit_contact.ImplicitContact(contact, velocity=root.get("contact_velocity", "instantaneous"),
+                                                   states=root.get("contact_states", "wrench"),
+                                                   cop_bound=float(root.get("cop_bound", 1.0)))
+    return contact
 
 
 def get_from_osim(contact_geometries, forces, body_weight=None):
@@ -297,6 +316,10 @@ def _read_xml_force_params(force_law, attr):
             ("dynamic_friction", float(attr("dynamic_friction", attr("mu", 0.0)))),
             ("viscous_friction", float(attr("viscous_friction", 0.0))),
             ("transition_velocity", float(attr("transition_velocity", 0.01))),
+        ) + tuple(
+            # Smoothing constants; absent means the model-scaled defaults of
+            # HuntCrossley.process_eom. Present, they override those defaults.
+            (key, float(attr(key))) for key in ("eps_depth", "eps_diss", "grad_bias") if attr(key) is not None
         )
     raise ValueError(
         f"Force law '{force_law}' is not readable from xml. Add a reader in "
@@ -347,8 +370,35 @@ def _handle_huntcrossley(force, geo_objs, referenced):
     return groups
 
 
+def _handle_smooth_sphere_half_space(force, geo_objs, referenced):
+    """Read an OpenSim SmoothSphereHalfSpaceForce (one sphere on one half space,
+    Hertz + Hunt-Crossley) into a Hunt-Crossley group.
+
+    Mapped: stiffness (plane-strain modulus), dissipation, the three friction
+    coefficients, transition_velocity, and hertz_smoothing (as the depth
+    smoothing length 1 / hertz_smoothing). Not mapped: hunt_crossley_smoothing and
+    constant_contact_force; biosym smooths the dissipation factor with its own
+    constant (``eps_diss``).
+    """
+    p = force.get("parameters", {})
+    names = [p["socket_sphere"].split("/")[-1], p["socket_half_space"].split("/")[-1]]
+    geos = _resolve_geometries(names, geo_objs, force.get("name"), referenced)
+    params = {
+        "stiffness": float(p["stiffness"]),
+        "dissipation": float(p["dissipation"]),
+        "static_friction": float(p["static_friction"]),
+        "dynamic_friction": float(p["dynamic_friction"]),
+        "viscous_friction": float(p["viscous_friction"]),
+        "transition_velocity": float(p.get("transition_velocity", 0.01)),
+    }
+    if "hertz_smoothing" in p:
+        params["eps_depth"] = 1.0 / float(p["hertz_smoothing"])
+    return [("huntcrossley", _make_pairs(geos), params)]
+
+
 _OSIM_FORCE_HANDLERS = {
     "HuntCrossleyForce": _handle_huntcrossley,
+    "SmoothSphereHalfSpaceForce": _handle_smooth_sphere_half_space,
 }
 
 
@@ -374,7 +424,13 @@ def _parse_osim(contact_geometries, forces):
             "contact_parser: these contact geometries are not referenced by any "
             f"contact force and are inert (no force applied): {unreferenced}"
         )
-    return groups
+    # One force per sphere is how OpenSim lists them; forces with the same law and
+    # parameters form a single batched model here.
+    merged = {}
+    for law, pairs, params in groups:
+        key = (law, tuple(sorted(params.items())))
+        merged.setdefault(key, (law, [], params))[1].extend(pairs)
+    return list(merged.values())
 
 
 # ----------------------------------------------------------------------

@@ -1,0 +1,61 @@
+# Static standing of the 3D musculoskeletal model, solved from the prior-based initial guess made in simulations_3d/02_standing_3d.py.
+# Paths are relative to the repository root (the examples change into it).
+collocation:
+  name: standing_3d
+  description: >
+    Quiet standing of the SIPP runmad model (33 DOF, 92 muscles, 10 arm torque actuators, 12 contact spheres per
+    model with an implicit Hunt-Crossley contact law). One node, effort on muscles and arms, static equilibrium.
+
+  settings:
+    model: docs/_models/sipp_runmad/sipp_runmad.yaml   # shipped model, instantaneous contact velocity
+    nnodes: 1                   # a single node: a static problem has no time axis
+    output:
+      file: examples/_results/standing_3d_solution.pkl   # raw solution; the running example starts from it
+    # IPOPT settings
+    tol: 1e-4
+    acceptable_tol: 1e-4
+    dual_inf_tol: 1e-4
+    constr_viol_tol: 1e-3
+    max_iter: 3000
+
+  # What is minimised: the sum of the weighted terms.
+  objectives:
+    - name: effort_term         # squared muscle activation, weighted by muscle volume
+      weight: 1
+      args:
+        select: muscles
+    - name: effort_term         # squared arm controls (the torque is 10 times the control)
+      weight: 1
+      args:
+        select: torques
+
+  # What must hold: the dynamics residual (EoM, muscle activation and contraction, contact law) is zero.
+  constraints:
+    - name: dynamics
+
+  # Bounds of the states. Standing is invariant to heading and position, so these coordinates are fixed.
+  bounds:
+    fix:
+      pelvis_rotation: 0.0
+      pelvis_tx: 0.0
+      pelvis_tz: 0.0
+    coordinate_ranges_unit: deg # narrower ranges for quiet standing (names accept the * wildcard)
+    coordinate_ranges:
+      pelvis_obliquity: [-5, 5]
+      pelvis_tilt: [-30, 30]
+      pelvis_ty: [0.5, 1.5]     # metres
+      hip_flexion_*: [-30, 30]
+      hip_adduction_*: [-10, 10]
+      hip_rotation_*: [-30, 30]
+      knee_angle_*: [-30, 10]
+      ankle_angle_*: [-30, 30]
+      subtalar_angle_*: [-30, 30]
+      mtp_angle_*: [-30, 30]
+      lumbar_extension: [-10, 10]
+      lumbar_bending: [-10, 10]
+      lumbar_rotation: [-10, 10]
+      arm_flex_*: [-88, 88]
+      arm_add_*: [-88, 88]
+      arm_rot_*: [-88, 88]
+      elbow_flex_*: [-10, 88]
+      pro_sup_*: [-10, 150]

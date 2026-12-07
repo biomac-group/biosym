@@ -1,0 +1,66 @@
+# Static set position of a sprint start, solved by examples/advanced/03_sprint_start.py. Paths are relative to the repository root.
+collocation:
+  name: sprint_static
+  description: >
+    The "set" position of a sprint start: the front (left) leg is angled under the body, the rear (right) leg is
+    stretched behind with the heel up, the trunk leans over the hands and the hips are slightly above the shoulders.
+    One node, static equilibrium with the 3D muscle model and a Hunt-Crossley sphere at each wrist. The kinematics are
+    free inside the ranges around the posture of the example; the only cost is a very small effort.
+
+  settings:
+    model: examples/models/sprint_start/sipp_runmad_wrist.yaml
+    nnodes: 1                   # a single node: a static problem has no time axis
+    output:
+      file: examples/_results/sprint_static_solution.pkl
+    # IPOPT settings
+    tol: 1e-4
+    acceptable_tol: 1e-4
+    dual_inf_tol: 1e-4
+    constr_viol_tol: 1e-3
+    max_iter: 3000
+
+  objectives:
+    - name: effort_term         # squared muscle activation, weighted by muscle volume
+      weight: 0.01
+      args:
+        select: muscles
+    - name: effort_term         # squared arm controls (the torque is 10 times the control)
+      weight: 0.01
+      args:
+        select: torques
+
+  constraints:
+    - name: dynamics
+
+  bounds:
+    fix:                        # the set position does not depend on the heading and the place
+      pelvis_rotation: 0.0
+      pelvis_tx: 0.0
+      pelvis_tz: 0.0
+    coordinate_ranges_unit: deg
+    coordinate_ranges:
+      pelvis_obliquity: [-2, 2]
+      pelvis_tilt: [-78, -58]
+      pelvis_ty: [0.38, 0.62]   # metres
+      lumbar_extension: [-38, -25]
+      lumbar_bending: [-2, 2]
+      lumbar_rotation: [-2, 2]
+      hip_flexion_l: [62, 78]
+      hip_adduction_l: [-3, 8]
+      hip_rotation_l: [-3, 3]
+      knee_angle_l: [-115, -92]
+      ankle_angle_l: [22, 38]
+      subtalar_angle_l: [-3, 3]
+      mtp_angle_l: [-10, 30]
+      hip_flexion_r: [18, 40]
+      hip_adduction_r: [-3, 8]
+      hip_rotation_r: [-3, 3]
+      knee_angle_r: [-55, -32]
+      ankle_angle_r: [22, 38]
+      subtalar_angle_r: [-3, 3]
+      mtp_angle_r: [-50, -25]
+      arm_flex_*: [76, 88]
+      arm_add_*: [-5, 5]
+      arm_rot_*: [-10, 10]
+      elbow_flex_*: [2, 30]
+      pro_sup_*: [75, 105]

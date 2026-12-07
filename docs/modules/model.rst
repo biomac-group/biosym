@@ -1,12 +1,33 @@
 Model
 =====
 
-The biomechanical model is the core component of biosym, handling the mechanical representation of the system including bodies, joints, actuators, and contact with the environment.
+The biomechanical model is the core of biosym: it holds bodies, joints, actuators and contacts, and is built by a parser from an OpenSim (``.osim``) or MuJoCo file.
 
-.. toctree::
-   :maxdepth: 3
-   :titlesonly:
+Model
+-----
 
-   model/core
-   model/actuators
-   model/contact
+.. automodule:: biosym.model.model
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+Parsers
+-------
+
+.. automodule:: biosym.model.parsers
+
+.. automodule:: biosym.model.parsers.base_parser
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.model.parsers.osim_parser
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biosym.model.parsers.mujoco_parser
+   :members:
+   :undoc-members:
+   :show-inheritance:
+

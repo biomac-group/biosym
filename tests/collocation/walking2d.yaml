@@ -1,7 +1,8 @@
 collocation:
-  name: script2d_torque_driven
-  description: Setup file for 2D gait model with torque-driven actuators
+  name: walking2d_muscle
+  description: Setup file for 2D gait model with muscle-driven actuators
   settings:
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
     model: tests/models/gait2d/gait2d.yaml
     nnodes: 50
     # Logging is disabled for gitlab runners - reenable when running yourself!
@@ -39,7 +40,7 @@ collocation:
 
   initial_guess:
     type: from_file
-    file: "~/.biosym/standing2d.pkl"
+    file: "~/.biosym/standing2d_muscle.pkl"
 
   bounds:
     from_model: true

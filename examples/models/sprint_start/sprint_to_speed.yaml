@@ -1,0 +1,48 @@
+# Sprint start, second scenario: from the static set position to a running state of 3.5 m/s as fast as possible.
+# Paths are relative to the repository root.
+collocation:
+  name: sprint_to_speed
+  description: >
+    From the set position (node 0 pinned) to the first node of the 3.5 m/s running solution (last node pinned except the
+    forward position) as fast as possible: the objective is the duration plus a small effort. 100 nodes, free duration.
+
+  settings:
+    model: examples/models/sprint_start/sipp_runmad_wrist.yaml
+    nnodes: 100
+    discretization:
+      type: euler
+      args:
+        weight: 10              # scales the continuity and speed constraints
+        coordinate: pelvis_tx
+    output:
+      file: examples/_results/sprint_start_solution.pkl
+    # IPOPT settings
+    tol: 1e-3
+    acceptable_tol: 1e-3
+    acceptable_dual_inf_tol: 1e-3
+    dual_inf_tol: 1e-3
+    constr_viol_tol: 1e-4
+    max_iter: 10000
+
+  # The duration objective, the pinning of both end nodes and the initial guess are added in Python (sprint_tools.py).
+  objectives:
+    - name: effort_term         # squared muscle activation
+      weight: 0.03
+      args:
+        select: muscles
+    - name: effort_term         # squared arm controls
+      weight: 0.03
+      args:
+        select: torques
+
+  constraints:
+    - name: dynamics
+
+  initial_guess:
+    type: from_file
+    file: examples/_results/sprint_static_solution.pkl
+
+  bounds:
+    dur: [0.1, 1.5]             # free duration, s
+    speed: [0, 15]              # mean forward speed, m/s (free)
+    from_model: true

@@ -60,25 +60,87 @@ with (DOCS_DIR / "CHANGELOG.md").open("w+") as f:
 DOWNLOADS_DIR = DOCS_DIR / "_generated_downloads"
 DOWNLOADS_DIR.mkdir(exist_ok=True)
 
+MODELS_SRC = ROOT_DIR / "tests" / "models"
+SIPP_SRC = DOCS_DIR / "_models" / "sipp_runmad"
+
+
+def _bundle(folder, names, prefix=""):
+    """Return (path, archive name) pairs for the files ``names`` of ``folder``."""
+    return [(folder / n, prefix + n) for n in names]
+
+
+# archive name -> list of (source path, path inside the archive); files are zipped flat unless the name has a folder
 MODEL_BUNDLES = {
-    "gait2d.zip": [
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d.yaml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d_actuators.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d_ground_contact.xml",
-    ],
-    "gait2d_huntcrossley.zip": [
-        ROOT_DIR / "tests" / "models" / "gait2d_huntcrossley" / "gait2d_huntcrossley.yaml",
-        ROOT_DIR / "tests" / "models" / "gait2d" / "gait2d.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d_huntcrossley" / "gait2d_actuators.xml",
-        ROOT_DIR / "tests" / "models" / "gait2d_huntcrossley" / "gait2d_ground_contact_huntcrossley.xml",
-    ],
+    "gait2d.zip": _bundle(
+        MODELS_SRC / "gait2d",
+        ["gait2d.yaml", "gait2d.xml", "gait2d_actuators.xml", "gait2d_ground_contact.xml"],
+    ),
+    "gait2d_huntcrossley.zip": _bundle(
+        MODELS_SRC / "gait2d_huntcrossley",
+        ["gait2d_huntcrossley.yaml", "gait2d.xml", "gait2d_actuators.xml", "gait2d_ground_contact_huntcrossley.xml"],
+    ),
+    "gait2d_torque.zip": _bundle(
+        MODELS_SRC / "gait2d_torque",
+        ["gait2d_torque.yaml", "gait2d_torque.xml", "gait2d_actuators.xml", "gait2d_contact.xml"],
+    ),
+    "pendulum.zip": _bundle(MODELS_SRC, ["pendulum.xml", "pendulum_3d.xml"]),
+    "gait3d_pelvis213.zip": _bundle(MODELS_SRC, ["gait3d_pelvis213.osim"]),
+    "sipp_runmad.zip": _bundle(
+        SIPP_SRC,
+        [
+            "sipp_runmad.yaml",
+            "sipp_runmad.osim",
+            "contact_implicit.xml",
+        ],
+    )
+    + [(f, f"Geometry/{f.name}") for f in sorted((SIPP_SRC / "Geometry").glob("*.vtp"))],
 }
+
+# The examples package: every example script with the models and data it loads, in the layout of the repository, so the
+# paths inside the scripts and setup files work after unzipping. The stored results of the solves are not included.
+EXAMPLES_README = """biosym examples
+
+Install biosym (pip install biosym), unpack this folder and run a script from inside it:
+
+    cd biosym_examples
+    python examples/basic/02_predictive_simulation_2d.py
+
+The 3D examples and the sprint start need a solver with the HSL linear solvers (see the biosym documentation).
+"""
+
+
+def _tree(folder, prefix, skip=("__pycache__", "_results")):
+    """Return (path, archive name) pairs for all files below ``folder``, left out: names in ``skip``."""
+    return [
+        (f, f"biosym_examples/{prefix}/{f.relative_to(folder).as_posix()}")
+        for f in sorted(folder.rglob("*"))
+        if f.is_file() and not any(part in skip or part.startswith(".") for part in f.relative_to(folder).parts)
+    ]
+
+
+_EXAMPLE_DATA = ["marker_data.trc", "grf_data.mot", "ik_data.mot", "gait_avg_joint_angles.mot", "gait_avg_grf.mot",
+                 "fukuchi_running_3_5ms.npz"]
+MODEL_BUNDLES["biosym_examples.zip"] = (
+    _tree(ROOT_DIR / "examples", "examples")
+    + _tree(SIPP_SRC, "docs/_models/sipp_runmad")
+    + _tree(MODELS_SRC / "gait2d", "tests/models/gait2d")
+    + _tree(MODELS_SRC / "gait2d_huntcrossley", "tests/models/gait2d_huntcrossley")
+    + _tree(MODELS_SRC / "gait2d_torque", "tests/models/gait2d_torque")
+    + _bundle(MODELS_SRC, ["pendulum.xml", "pendulum_3d.xml"], "biosym_examples/tests/models/")
+    + _bundle(
+        ROOT_DIR / "tests" / "collocation",
+        ["standing2d.yaml", "walking2d_tracking.yaml"],
+        "biosym_examples/tests/collocation/",
+    )
+    + _bundle(ROOT_DIR / "example_data", _EXAMPLE_DATA, "biosym_examples/example_data/")
+)
 
 for archive_name, files in MODEL_BUNDLES.items():
     with zipfile.ZipFile(DOWNLOADS_DIR / archive_name, "w", zipfile.ZIP_DEFLATED) as archive:
-        for file_path in files:
-            archive.write(file_path, arcname=file_path.name)
+        for file_path, arcname in files:
+            archive.write(file_path, arcname=arcname)
+        if archive_name == "biosym_examples.zip":
+            archive.writestr("biosym_examples/README.txt", EXAMPLES_README)
 
 # -- General configuration ---------------------------------------------------
 
@@ -102,6 +164,13 @@ if not ON_RTD:
 
 autodoc_mock_imports = []
 if ON_RTD:
+    # Annotations such as `np.ndarray | None` or `str | pd.DataFrame` are evaluated at import; a mocked class must support `|`.
+    import importlib
+
+    _autodoc_mock = importlib.import_module("sphinx.ext.autodoc.mock")   # `from sphinx.ext.autodoc import mock` is a function
+
+    _autodoc_mock._MockObject.__or__ = lambda self, other: self
+    _autodoc_mock._MockObject.__ror__ = lambda self, other: self
     autodoc_mock_imports = [
         "absl",
         "absl.logging",
@@ -118,7 +187,14 @@ if ON_RTD:
         "matplotlib.pyplot",
         "numpy",
         "numpy.linalg",
+        "opensim",
         "pandas",
+        "plotly",
+        "scipy",
+        "scipy.optimize",
+        "scipy.signal",
+        "viser",
+        "bpy",
         "sympy",
         "sympy.physics",
         "sympy.physics.mechanics",
@@ -129,6 +205,7 @@ if ON_RTD:
 # this is needed for some reason...
 # see https://github.com/numpy/numpydoc/issues/69
 numpydoc_class_members_toctree = False
+numpydoc_show_class_members = False   # no table of methods under every class
 napoleon_numpy_docstring = True
 napoleon_google_docstring = False
 
@@ -177,6 +254,7 @@ add_function_parentheses = False
 #
 # Activate the theme.
 html_theme = "pydata_sphinx_theme"
+html_title = f"{project} {release}"   # header and tab title without the trailing "documentation"
 html_theme_options = {
     "github_url": URL,
     "show_prev_next": False,
@@ -185,7 +263,8 @@ html_theme_options = {
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-# html_static_path = ["_static"]
+html_static_path = ["_static"]
+html_css_files = ["landing.css"]
 
 # -- Options for extensions --------------------------------------------------
 # Intersphinx
@@ -219,18 +298,29 @@ if USE_COMMITTED_GALLERY:
     gallery_doc_module = ()
 
 # Sphinx Gallary
+from sphinx_gallery.sorting import ExplicitOrder, FileNameSortKey
+
 sphinx_gallery_conf = {
+    # Four groups (examples/<group>/README.rst gives each header), each with its own page and sidebar entry.
     "examples_dirs": ["../examples"],
     "gallery_dirs": ["./auto_examples"],
+    "subsection_order": ExplicitOrder(
+        ["../examples/basic", "../examples/simulations_3d", "../examples/advanced", "../examples/projects"]
+    ),
+    "nested_sections": True,
+    "within_subsection_order": FileNameSortKey,  # numeric prefixes 01_, 02_, ... define the order
     "reference_url": gallery_reference_url,
     # 'default_thumb_file': 'fig/logo.png',
     "backreferences_dir": "modules/generated/backreferences",
     "doc_module": gallery_doc_module,
     "filename_pattern": re.escape(os.sep),
+    # Skip package markers, the command-line solver runner and generated results.
+    "ignore_pattern": r"(?:__init__|script_walking)\.py$|[/\\]run\.py$|[/\\]_results[/\\]",
     "plot_gallery": not USE_COMMITTED_GALLERY,
     "remove_config_comments": True,
     "show_memory": True,
     "matplotlib_animations": (True, "html5"),
+    # Thumbnails come from sphinx_gallery_thumbnail_number / sphinx_gallery_thumbnail_path set in each example.
 }
 
 

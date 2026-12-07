@@ -1,0 +1,83 @@
+collocation:
+  name: walking_tracking
+  description: Track marker, joint-angle, and GRF data for a 2D half gait cycle
+
+  settings:
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
+    model: tests/models/gait2d_torque/gait2d_torque.yaml
+    nnodes: 101
+    discretization:
+      type: euler
+      args:
+        mode: backward
+        vars: q
+        weight: 10
+        adaptive_h: false
+    output:
+      file: "~/.biosym/walking_tracking.pkl"
+    tol: 1e-3
+    acceptable_dual_inf_tol: 1e-2
+    constr_viol_tol: 1e-3
+    max_iter: 5000
+    enable_logging: true
+    iteration_log_interval: 5
+    launch_dashboard: true
+    dashboard_port: 8050
+
+  tracking_data:
+    trc_file: example_data/marker_data.trc
+    grf_file: example_data/grf_data.mot
+    ik_file: example_data/ik_data.mot
+    segment_gait_cycle: true # false tracks the entire signal trial
+    gait_cycle: half # half or full
+    grf_channel_right: ground_force_vy
+    grf_channel_left: 1_ground_force_vy
+    slope_deg: 0.0
+    marker_frame: global # Global source data is rotated into the slope-aligned model frame.
+    grf_frame: global # Global source data is rotated into the slope-aligned model frame.
+    ik_frame: global # Global pelvis translations are rotated into the slope-aligned model frame.
+    treadmill_speed: 1.3 
+
+  objectives:
+    - name: effort_term
+      weight: 1e-6
+      args:
+        exponent: 3
+    - name: jerk_term
+      weight: 2e-2
+
+    - name: track_angles
+      weight: 1
+      args:
+        exclude: [pelvis_tx, pelvis_ty, pelvis_tilt]
+    - name: track_markers
+      weight: 1e2
+      args:
+        markers: [CLAV, RGTRO, RKNE, RANK, RMT5, RHEEU, LGTRO, LKNE, LANK, LMT5, LHEEU]
+        # markers: [CLAV, RKNE, RANK, LKNE, LANK]
+        2d: true
+    - name: track_grf
+      weight: 1e-1
+      args:
+        grfs: [ground_force_vx, ground_force_vy, 1_ground_force_vx, 1_ground_force_vy]
+        2d: true
+
+
+  constraints:
+    - name: dynamics
+      weight: 1
+    - name: periodicity
+      weight: 1
+      args:
+        symmetry: true
+        exclude: [0]
+
+  initial_guess:
+    type: from_file
+    file: "~/.biosym/standing2d.pkl"
+
+  bounds:
+    from_model: true
+    start_at_origin: false
+    dur: [0.4, 1.0]
+    speed: 1.3

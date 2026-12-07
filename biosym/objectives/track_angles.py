@@ -3,11 +3,42 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
-import numpy as np
-import pandas as pd
 
 from biosym.objectives.base_objective import BaseObjective
-from biosym.utils import read_mot, segment_gait_averages
+
+
+DEFAULT_ANGLE_ALIASES = {
+    "hip_r": "hip_flexion_r",
+    "knee_r": "knee_angle_r",
+    "ankle_r": "ankle_angle_r",
+    "hip_l": "hip_flexion_l",
+    "knee_l": "knee_angle_l",
+    "ankle_l": "ankle_angle_l",
+}
+
+
+def _resolve_tracking_names(joints, tracking_data, angle_mapping=None):
+    """Resolve model coordinate names to available tracking-data channels."""
+    available = set(
+        tracking_data.variables.loc[
+            tracking_data.variables["type"] == "angle", "name"
+        ]
+    )
+    overrides = {
+        str(name).removeprefix("q_"): str(source_name)
+        for name, source_name in dict(angle_mapping or {}).items()
+    }
+
+    resolved = []
+    for joint in joints:
+        model_name = str(joint).removeprefix("q_")
+        if model_name in overrides:
+            resolved.append(overrides[model_name])
+        elif model_name in available:
+            resolved.append(model_name)
+        else:
+            resolved.append(DEFAULT_ANGLE_ALIASES.get(model_name, model_name))
+    return resolved
 
 
 class Objective(BaseObjective):
@@ -19,9 +50,16 @@ class Objective(BaseObjective):
         """
         Initialize the objective with experimental joint angle data.
 
-        :param model: biosym model object.
-        :param settings: Dictionary containing settings for the objective function.
-        :param datafile: Path to CSV file with mean and variance joint angles.
+        Parameters
+        ----------
+        model : biosym model
+            Model object containing coordinate metadata.
+        settings : dict
+            Objective settings. Must include ``nnodes``.
+        **kwargs
+            Joint-angle tracking options, including shared ``tracking_data`` and
+            optional ``exclude`` coordinate names. ``angle_mapping`` may map
+            model coordinate names to differently named tracking channels.
         """
         self.model = model
         self.settings = settings
@@ -30,72 +68,45 @@ class Objective(BaseObjective):
 
         eps = 1e-8  # avoid division by zero
 
-        # read grf file from yaml either as pre-segmented mean/var or raw data
-        preseg_file_path = kwargs.get("presegmented_file", None)
-        preseg = bool(kwargs.get("presegmented"))
-
-        if preseg:
-            print("Using pre-segmented joint angle data from", preseg_file_path)
-            gait_joint_angles = read_mot(preseg_file_path)
-            q_mean_df = gait_joint_angles.filter(like="_mean")
-            q_var_df = gait_joint_angles.filter(like="_var")
-        else:
-            gait_joint_angles, _, _ = segment_gait_averages(n_points=self.n_nodes)
-            q_mean_df = gait_joint_angles.filter(like="_mean")
-            q_var_df = gait_joint_angles.filter(like="_var")
-
-        # No variance columns present (e.g. reference data that intentionally
-        # doesn't track variance) -- fall back to uniform (unweighted) error.
-        if q_var_df.shape[1] == 0:
-            q_var_df = pd.DataFrame(
-                np.ones_like(q_mean_df.values),
-                columns=[c.replace("_mean", "_var") for c in q_mean_df.columns],
-                index=q_mean_df.index,
+        tracking_data = kwargs.get("tracking_data")
+        if tracking_data is None:
+            raise ValueError(
+                "track_angles requires the shared collocation.tracking_data configuration."
             )
-
-        # number of rows (time points) must match n_nodes
-        if q_mean_df.shape[0] != int(self.n_nodes):
-            raise NotImplementedError(
-                f"Tracking data length mismatch: objective n_nodes={self.n_nodes} "
-                f"but  angle tracking data has {q_mean_df.shape[0]} rows."
-            )
-
-        # # column names (stripped of '_mean') must match the model coordinate names
-        # tracking_cols = [c.replace("_mean", "") for c in q_mean_df.columns.tolist()]
-        # model_coord_names = list(self.joints)
-        # if tracking_cols != model_coord_names:
-        #     raise NotImplementedError(
-        #         "Tracking data joint names do not match model coordinates"
-        #     )
 
         # exclude certain coordinates from tracking
-        exclude = kwargs.get("exclude", None)
-        exclude_names_list = []
-        if exclude is not None:
-            for e in exclude:
-                exclude_names_list.append(e)
+        exclude_names = {str(name).removeprefix("q_") for name in (kwargs.get("exclude") or [])}
 
-        # build list of tracked indices (relative to coordinate slice).
-        # Model coordinate names carry a "q_" prefix (e.g. "q_pelvis_tx") that
-        # the tracking-data/exclude-list convention doesn't (e.g. "pelvis_tx"),
-        # so strip it before comparing -- otherwise nothing ever matches and
-        # `exclude` silently does nothing.
+        # build list of tracked indices (relative to coordinate slice)
         tracked_indices = [
             i
             for i, name in enumerate(self.initial_joints)
-            if name.removeprefix("q_") not in exclude_names_list
+            if str(name).removeprefix("q_") not in exclude_names
         ]
         self.tracked_indices = tuple(tracked_indices)  # store as tuple for immutability
+        self.joints = [self.initial_joints[i] for i in self.tracked_indices]
+        if not self.joints:
+            raise ValueError("track_angles has no coordinates left after exclusions.")
 
-        # index pandas DataFrame by integer positions
-        cols = list(self.tracked_indices)
-        self.q_exp = jnp.asarray(
-            q_mean_df.iloc[:, cols].values
-        )  # shape (n_points, n_tracked)
-        self.q_var = jnp.asarray(q_var_df.iloc[:, cols].values) + eps
+        tracking_names = _resolve_tracking_names(
+            self.joints,
+            tracking_data,
+            kwargs.get("angle_mapping"),
+        )
+        tracking = tracking_data.extract_data("angle", tracking_names)
+        if tracking.n_samples != int(self.n_nodes):
+            raise ValueError(
+                f"Tracking data length mismatch: objective n_nodes={self.n_nodes} "
+                f"but angle tracking data has {tracking.n_samples} samples."
+            )
+        self.q_exp = jnp.stack(
+            [jnp.asarray(value) for value in tracking.variables["mean"]], axis=1
+        )
+        self.q_var = jnp.stack(
+            [jnp.asarray(value) for value in tracking.variables["var"]], axis=1
+        ) + eps
 
         self.n_joints = len(self.tracked_indices)
-        self.joints = [self.initial_joints[i] for i in self.tracked_indices]
         self.norm_factor = self.n_nodes * self.n_joints
 
         # attach arrays into a settings dict passed to objfun so signature matches others
@@ -130,11 +141,11 @@ class Objective(BaseObjective):
             settings=self.obj_settings,
             info=self._get_info(),
         )
-        # argnums: 0=states, 1=globals_dict, so differntiate w.r.t. states and globals
+        # argnums: 0=states, 1=globals_, so differentiate w.r.t. states and globals
         return jax.jit(jax.grad(fun, argnums=[0, 1]))
 
 
-def objfun(states_list, globals_dict, settings, info):
+def objfun(states, globals_, settings, info):
     """
     Objective function: Track joint angles vs experimental mean.
     """
@@ -144,7 +155,7 @@ def objfun(states_list, globals_dict, settings, info):
     q_var = settings["q_var"]
 
     # Extract simulated joint angles from states
-    q_sim = states_list.q[: info["n_nodes"], info["tracked_indices"]]
+    q_sim = states.q[: info["n_nodes"], info["tracked_indices"]]
 
     # Weighted squared error
     error = (q_sim - q_exp) ** 2 / q_var

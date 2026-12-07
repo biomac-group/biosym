@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 import yaml
 from sympy import Matrix, lambdify, symbols
+
+from biosym.utils import useful_functions as uf
 from sympy.physics.mechanics import (
     Inertia,
     KanesMethod,
@@ -81,6 +83,62 @@ class _ForceProperties(NamedTuple):
         return self.__str__()
 
 
+def is_dof_joint(joint) -> bool:
+    """Does this flat joint own a degree of freedom?
+
+    Two kinds of joint carry topology without owning a coordinate:
+      * welds -- zero axis, zero range, no motion at all;
+      * driven joints -- they move, but as a function of another coordinate (a
+        CoordinateCouplerConstraint, a CustomJoint's secondary transform axis, or
+        a locked coordinate held at a constant).
+
+    Anything indexing a per-coordinate array by joint must filter with *this*
+    predicate. Actuators are the reason it is a shared function rather than a
+    repeated comprehension: a muscle's moment-arm matrix has one column per
+    joint, and those columns must line up with `model.coordinates`. When the two
+    filters disagree the mismatch surfaces far away, as a broadcasting error deep
+    inside a muscle model.
+    """
+    return joint.get("type") != "weld" and not joint.get("driven_by")
+
+
+# Entries of `BiosymModel.run` that come from the symbolic forward kinematics.
+_FK_RUN_KEYS = frozenset({
+    "FK", "FK_vis", "FK_marker", "FK_dot", "FK_ddot",
+    "FK_uncompiled", "FK_vis_uncompiled", "FK_marker_uncompiled", "FK_dot_uncompiled", "FK_ddot_uncompiled",
+})
+
+
+class _LazyRun(dict):
+    """
+    ``BiosymModel.run`` that builds the symbolic forward kinematics on the first read of one of its entries.
+
+    The symbolic FK is about 95 % of the model build time (about 100 s for the SIPP model) and only
+    the constraints and objectives on body positions, the marker tracking and the result plots read it.
+    Reading means ``run[key]``, ``key in run`` and ``run.get(key)``; writing never triggers the build.
+    """
+
+    def __init__(self, model, *args):
+        super().__init__(*args)
+        self._model = model
+
+    def _build(self, key):
+        if key in _FK_RUN_KEYS and not self._model._fk_built:
+            self._model._build_fk()
+
+    def __getitem__(self, key):
+        self._build(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        self._build(key)
+        return super().__contains__(key)
+
+    def get(self, key, default=None):
+        self._build(key)
+        return super().get(key, default)
+
+
 class BiosymModel:
     """Biomechanical model class for biosym.
 
@@ -89,12 +147,21 @@ class BiosymModel:
     and provides interfaces for optimization and simulation.
     """
 
+    _fk_built = True        # False on a model whose symbolic forward kinematics is still to be built (see _LazyRun)
+
+    # Extra slack added outside each coordinate's anatomical range, in degrees.
+    # 0 for prediction problems, where the .osim range is the real limit. Raise
+    # it for tracking, where measured data can sit slightly outside a nominal
+    # range and a hard bound would make the NLP infeasible.
+    coordinate_margin_deg = 15.0
+
     def __init__(
         self,
         definition_file: str,
         get_hash: bool = False,
-        compile_eom: bool = True,
-        fit_muscle_paths: bool = False,
+        compile_eom: bool = False,
+        fit_muscle_paths: bool | None = None,
+        muscle_paths: dict | None = None,
     ) -> None:
         """Initialize a BiosymModel from a definition file.
 
@@ -105,15 +172,27 @@ class BiosymModel:
         get_hash : bool, optional
             If True, only compute model hash without full initialization, by default False
         compile_eom : bool, optional
-            If True, compile symbolic equations of motion and JAX functions, by default True
-        fit_muscle_paths : bool, optional
-            OSIM models only. If True, fit muscle-tendon-length-vs-joint-angle
-            polynomials for every OpenSim muscle (needed for Millard2012 muscles
-            to build with real, geometry-derived moment arms instead of being
-            skipped). This calls into the OpenSim API once per joint angle sample
-            per crossed coordinate per muscle, which is genuinely expensive for
-            models with wrapping surfaces (several minutes for ~80 muscles) - so
-            it defaults to False and must be opted into explicitly.
+            If True, compile symbolic equations of motion and JAX functions, by default False
+        fit_muscle_paths : bool or None, optional
+            OSIM models only. Fit muscle-tendon-length-vs-joint-angle
+            polynomials, which the OpenSim muscles (Millard2012, Thelen2003,
+            DeGroote2016) need to build with real, geometry-derived moment arms.
+            ``None`` (default): fit the path of a muscle whose muscle model
+            requires one and whose model definition holds none (neither given in
+            ``muscle_paths`` nor cached from an earlier fit); do not fit muscles
+            that need no path, nor those that already have one. Muscles of a
+            ``muscle_model: gait3d`` override are not fitted here: their path is
+            the polynomial in the gait3d muscle data file, which is itself made
+            by a fit of the .osim (`gait3d_muscle_data`) and cached. ``True``
+            refits every muscle that requires a path. ``False`` fits nothing, so
+            muscles needing a path are skipped; call `fit_muscle_paths` later.
+            The fit calls into the OpenSim API once per joint angle sample per
+            crossed coordinate per muscle, which is expensive for models with
+            wrapping surfaces (several minutes for ~90 muscles); fits are cached
+            on disk, and ``load_model`` caches the built model.
+        muscle_paths : dict or None, optional
+            Fits the model definition already contains, ``{muscle_name: fit}``
+            (the ``muscle_paths`` attribute of a built model).
 
         Raises
         ------
@@ -124,6 +203,7 @@ class BiosymModel:
         """
         definition_file = os.path.abspath(os.path.expanduser(definition_file))
         self.compile_eom = compile_eom
+        self.muscle_paths = {}
         self.definition_file_yaml = None
         self.cfg = None
         cfg = None
@@ -136,10 +216,13 @@ class BiosymModel:
             # Replace the definition file with the model name
             definition_file = os.path.join(os.path.dirname(definition_file), cfg["model"]["name"])
         self.definition_file = definition_file
+        # parser-level settings of the model yaml (set before anything is parsed)
+        actuator_parser.configure_from_cfg(cfg, self.definition_file_yaml)
+        osim_parser.OsimParser.configure_from_cfg(cfg)
         # Set whenever the model is ultimately backed by an OpenSim file --
         # directly (.osim) or via a .yaml wrapper whose "model.name" points at
         # one (definition_file is resolved to that base file above). None for
-        # MuJoCo-XML-based models. biosym.visualization.opensim_viewer uses
+        # MuJoCo-XML-based models. biosym.results.opensim_viewer uses
         # this to load a matching osim.Model for playback, so it can only be
         # used with OpenSim-based models.
         self.osim_file = definition_file if definition_file.endswith(".osim") else None
@@ -150,7 +233,7 @@ class BiosymModel:
                 self.actuators = actuator_parser.get_from_xml(
                     parser.get_actuators(),
                     joints=parser.get_joints(),
-                    joint_names=[j["name"] for j in parser.get_joints()],
+                    joint_names=[j["name"] for j in parser.get_joints() if is_dof_joint(j)],
                 )
                 parser.actuators = self.actuators.get_actuators()
             if parser.has_contact_model():
@@ -159,9 +242,11 @@ class BiosymModel:
 
         # Parsing the OpenSim models
         elif definition_file.endswith(".osim"):
-            parser = osim_parser.OsimParser(definition_file, fit_muscle_paths=fit_muscle_paths)
+            parser = osim_parser.OsimParser(
+                definition_file, fit_muscle_paths=False if get_hash else fit_muscle_paths, muscle_paths=muscle_paths)
             # Translate OpenSim to Biosym standard
             self._translate_osim_to_biosym(parser)
+            self.muscle_paths = parser.muscle_paths
 
         else:
             raise ValueError("Model definition file must be in .xml, .osim, or .yaml format.")
@@ -188,7 +273,7 @@ class BiosymModel:
                         self.actuators = actuator_parser.get_from_xml(
                             actuator_model_file,
                             joints=parser.get_joints(),
-                            joint_names=[j["name"] for j in parser.get_joints()],
+                            joint_names=[j["name"] for j in parser.get_joints() if is_dof_joint(j)],
                         )
                         if actuators_cfg["replace_existing"] == True:
                             parser.actuators = self.actuators.get_actuators()
@@ -201,8 +286,29 @@ class BiosymModel:
                     # the base model/OSIM translation) -- it does not require "file".
                     if "scale" in actuators_cfg:
                         self._apply_actuator_scale_overrides(actuators_cfg["scale"])
+                    # Opt-in analytic Jacobian of the Millard/Thelen muscle torque. A
+                    # class-level switch read when the forward pass is traced, so it
+                    # applies to every muscle model built afterwards in this process.
+                    if "fast_torque_jacobian" in actuators_cfg:
+                        from biosym.model.actuators.actuator_models import millard2012
+
+                        millard2012.Millard2012.fast_torque_jacobian = bool(actuators_cfg["fast_torque_jacobian"])
+                if "visuals" in cfg["model"]["additional_parameters"]:
+                    # meshes and muscle lines for the viewer of a model that has no .osim (`viewer3d.load_model_visuals`);
+                    # only the path is kept, so the cached model stays small
+                    self.visuals_file = os.path.join(
+                        os.path.dirname(definition_file), cfg["model"]["additional_parameters"]["visuals"]["file"])
                 if "joints" in cfg["model"]["additional_parameters"]:
-                    pass  # Joint limits not implemented yet # Limit actuators is also an actuator in the end
+                    # Two schemas share this block. Global defaults (jointK2, jointD,
+                    # exclude) are applied after _create_dictionaries() builds the
+                    # joints list; per-joint passive parameters (damping, range-limit
+                    # spring, in-range spring, ...) are written into the flat joint
+                    # dicts before PassiveTorques is built. See _apply_joint_overrides.
+                    joints_cfg = cfg["model"]["additional_parameters"]["joints"] or {}
+                    reserved = ("jointK2", "jointD", "exclude")
+                    self._joint_limit_cfg = {k: v for k, v in joints_cfg.items() if k in reserved}
+                    self._apply_joint_overrides(
+                        parser, {k: v for k, v in joints_cfg.items() if k not in reserved})
 
         self.run = {}
         self._create_dictionaries(parser)
@@ -210,14 +316,14 @@ class BiosymModel:
             return
         self._create_sympy_model()
         self._set_default_values()
-        self._create_fk(True)
+        self.positions = list(self.body_origins.keys())
+        self._fk_built = False
+        self.run = _LazyRun(self, self.run)
 
         # Future work, tbd: (These should be disabled or enabled by a flag in the config file); so that we don't need to compile everything every time
         if hasattr(self, "gc_model"):
             g_mag = float(np.abs(self.default_constants.g).max())
-            self.gc_model.process_eom(
-                self, body_weight=sum(self.default_constants.mass) * g_mag
-            )  # If the GC model needs to add extra equations of motion, it will do so here (body_weight is in Newtons, i.e. mass * g)
+            self.gc_model.process_eom(self, body_weight=self.reference_body_weight())  # If the GC model needs to add extra equations of motion, it will do so here (body_weight is in Newtons, i.e. mass * g)
             self._register_contact_model(self.gc_model)
         if hasattr(self, "actuators"):
             self.actuators.process_eom(self)
@@ -244,6 +350,61 @@ class BiosymModel:
 
         # self._create_FK(parser)
         # self._create_IMU(parser) ....
+
+    def fit_muscle_paths(self, muscles: list[str] | None = None, force: bool = False) -> list[str]:
+        """Fit muscle paths after the model is defined and rebuild the model with them, in place.
+
+        Only muscles whose muscle model requires a fitted path are touched
+        (``requires_fitted_path``); a muscle of a ``muscle_model: gait3d``
+        override is not, its path is in the gait3d muscle data file. The fits
+        are cached on disk, so the next ``BiosymModel``/``load_model`` of the
+        same file finds them. The model is re-initialised with the fits, which
+        recomputes constants, states, bounds and the run functions (the
+        ``model.run`` entries are new objects afterwards).
+
+        Parameters
+        ----------
+        muscles : list of str, optional
+            Names of the muscles to fit. Default: every muscle that needs a path
+            and has none.
+        force : bool, optional
+            Refit muscles that already have a path. By default they are kept.
+
+        Returns
+        -------
+            Names of the muscles whose path was fitted.
+        """
+        from biosym.model.actuators.actuator_parser import muscle_needs_fitted_path, muscle_path_fit_needed
+        from biosym.model.parsers import osim_parser as _osim_parser
+
+        if self.osim_file is None:
+            raise ValueError("fit_muscle_paths needs a model that is backed by an OpenSim (.osim) file.")
+        actuator_parser.configure_from_cfg(self.cfg, self.definition_file_yaml)    # the muscle model is module level
+        parser = _osim_parser.OsimParser(self.osim_file, fit_muscle_paths=False, muscle_paths=self.muscle_paths)
+        muscle_forces = {f["name"]: f for f in parser.data["forces"] if f.get("type") and f.get("name")}
+        if muscles is not None:
+            unknown = [m for m in muscles if m not in muscle_forces]
+            if unknown:
+                raise ValueError(f"fit_muscle_paths: unknown muscles {unknown}.")
+        names = list(muscle_forces) if muscles is None else list(muscles)
+        todo = []
+        for name in names:
+            f = muscle_forces[name]
+            requires = muscle_needs_fitted_path(f["type"])
+            if force:
+                f["parameters"].pop("_fitted_path", None)
+            if muscle_path_fit_needed(requires, f):
+                todo.append(name)
+        if not todo:
+            return []
+        fits = parser._fit_muscle_paths(only=set(todo))
+        parser.muscle_paths = {**self.muscle_paths, **fits}
+        parser._write_path_cache({n: parser.muscle_paths[n] for n in todo if n in parser.muscle_paths})
+        args = self.definition_file_yaml or self.osim_file
+        compile_eom = self.compile_eom
+        self.__dict__.clear()
+        self.__init__(args, compile_eom=compile_eom, fit_muscle_paths=False, muscle_paths=parser.muscle_paths)
+        return todo
 
     def _translate_osim_to_biosym(self, parser):
         """Translates raw OpenSim parser output into the Biosym architecture."""
@@ -276,19 +437,34 @@ class BiosymModel:
             new_joints.extend(builder(joint).flat_joints)
         parser.data["joints"] = new_joints
 
+        # Weld joints have zero DOF, so they must not become coordinates. The
+        # kinematic tree does not need them: a body's parent and its offset are
+        # carried on the body itself, so dropping the weld still places the
+        # child rigidly at the right transform. Keeping them would add a
+        # coordinate that appears nowhere in the equations of motion, leaving
+        # the mass matrix singular.
+        welded = [j["name"] for j in new_joints if j["type"] == "weld"]
+        new_joints = [j for j in new_joints if j["type"] != "weld"]
+        parser.data["joints"] = new_joints
+
         # Also update each body's nested joint list to the flattened joints,
         # since _create_sympy_model's frame-builder reads body["joints"]. Without
         # this, bodies keep their original PlanarJoint/WeldJoint/PinJoint entries
         # and the frame-builder finds no hinges/slides.
         for body in parser.data["bodies"]:
             body["joints"] = [j for j in new_joints if j["child"] == body["name"]]
+        if welded:
+            print(f"Weld joints removed from the DOF list (rigid, 0 DOF): {welded}")
 
         # Translate Internal Forces (Actuators, Muscles, etc.)
         if parser.get_n_internal_forces() > 0:
+            # Actuator models index their moment-arm/path matrices by joint, and
+            # those columns have to line up with model.coordinates -- so this must
+            # use exactly the DOF filter the coordinates themselves are built with.
             actuators = actuator_parser.get_from_osim(
                 parser.data["forces"],
                 parser.data["joints"],
-                joint_names=[j["name"] for j in parser.get_joints()],
+                joint_names=[j["name"] for j in parser.get_joints() if is_dof_joint(j)],
             )
             if actuators is not None:
                 self.actuators = actuators
@@ -309,8 +485,60 @@ class BiosymModel:
                 parser.external_forces_bodies = gc_model.get_bodies()
 
         print("Successfully translated OpenSim model to Biosym standard.")
-         
-        
+
+    # Keys a yaml wrapper may set per joint under
+    # model.additional_parameters.joints. Anything else is rejected, so a typo
+    # fails loudly instead of silently doing nothing.
+    _JOINT_OVERRIDE_KEYS = ("damping", "stiffness", "spring_stiffness", "spring_ref",
+                            "exp_moment", "exp_width",
+                            "exp_moment_lower", "exp_moment_upper",
+                            "exp_width_lower", "exp_width_upper",
+                            "exp_angle_lower", "exp_angle_upper",
+                            "limit_quadratic", "passive_lower", "passive_upper",)
+
+    def _apply_joint_overrides(self, parser, joints_cfg):
+        """Write per-joint passive parameters from a yaml wrapper into the joints.
+
+        Works for any source format (.osim or .xml), since it edits the flat
+        joint dicts that every parser produces, before PassiveTorques is built.
+        Opt-in: a wrapper without a `joints` block changes nothing.
+
+        Example wrapper (Models/mouse_20dof.yaml):
+
+            model:
+              name: mouse_20dof.osim
+              additional_parameters:
+                joints:
+                  knee_r_rz:
+                    spring_stiffness: 5.0e-4     # N.m/rad, acts everywhere
+                    spring_ref: -1.5708          # rad, neutral angle
+                    damping: 5.0e-6              # N.m.s/rad
+
+        Joint names are biosym's flat joint names, i.e. the coordinate names
+        without the "q_" prefix. Values are in SI units and radians, in this
+        model's own angle convention.
+        """
+        if not joints_cfg:
+            return
+        joints = parser.get_joints()
+        by_name = {j["name"]: j for j in joints}
+        for name, params in joints_cfg.items():
+            key = name[2:] if name.startswith("q_") else name
+            if key not in by_name:
+                raise ValueError(
+                    f"additional_parameters.joints: unknown joint '{name}'. "
+                    f"Available: {list(by_name)}")
+            params = params or {}
+            bad = [k for k in params if k not in self._JOINT_OVERRIDE_KEYS]
+            if bad:
+                raise ValueError(
+                    f"additional_parameters.joints.{name}: unknown keys {bad}. "
+                    f"Allowed: {list(self._JOINT_OVERRIDE_KEYS)}")
+            joint = by_name[key]
+            for k, v in params.items():
+                joint[k] = float(v)
+        print(f"additional_parameters.joints: passive parameters set on "
+              f"{len(joints_cfg)} joint(s)")
 
     def _create_dictionaries(self, parser: "BaseParser") -> None:
         """Create dictionaries for model components.
@@ -345,25 +573,63 @@ class BiosymModel:
             "markers": markers,  # all other xml sites become markers
         }
 
-        # Create overviews of all states
-        n_dof = parser.get_n_joints()
+        # {coordinate: {"coordinate": driver, "scale": a, "offset": b}} for every
+        # coordinate a CoordinateCouplerConstraint drives, i.e. q = a*q_driver + b.
+        # Empty for models without such constraints. These joints still move; they
+        # are just not degrees of freedom. Consulted by the ABA backend, whose
+        # recursion assumes one independent DOF per joint.
+        self.driven_coordinates = dict(getattr(parser, "data", {}).get("driven_coordinates", {}))
+        # {coordinate: value} for every coordinate the source model locks. Held
+        # constant rather than imported as a DOF -- see
+        # OsimParser._eliminate_locked_coordinates.
+        self.locked_coordinates = dict(getattr(parser, "data", {}).get("locked_coordinates", {}))
+
+        # Create overviews of all states.
+        # Two kinds of joint carry topology but are not degrees of freedom, and must
+        # not become coordinates -- otherwise each adds a phantom decision variable:
+        #   * welds: zero axis, zero range, no motion at all;
+        #   * driven joints: they do move, but as a function of another coordinate
+        #     (a CoordinateCouplerConstraint), so their value is determined, not free.
+        #   * locked joints: pinned at a constant value by the source model.
+        dof_joints = [j for j in parser.get_joints() if is_dof_joint(j)]
+
+        # Every joint model has to copy `driven_by` from its coordinate onto the
+        # flat joints it emits, and one that forgets simply hands back a free DOF --
+        # silently, and only for the joint types that model covers. Check the
+        # outcome instead of trusting each implementation: the parser knows exactly
+        # which coordinates must not be free.
+        should_not_be_free = set(self.driven_coordinates) | set(self.locked_coordinates)
+        leaked = sorted(
+            j["name"] for j in dof_joints if j["name"] in should_not_be_free
+        )
+        if leaked:
+            raise RuntimeError(
+                f"Coordinates {leaked} are locked or coupler-driven in the source "
+                "model but became degrees of freedom. The joint model that built "
+                "them is not propagating 'driven_by' from its coordinates."
+            )
+
+        n_dof = len(dof_joints)
         self.coordinates = _ModelProperties(
-            names=[f"q_{joint['name']}" for joint in parser.get_joints()],
-            symbols=Matrix(symbols([f"q_{joint['name']}" for joint in parser.get_joints()])),
+            names=[f"q_{joint['name']}" for joint in dof_joints],
+            symbols=Matrix(symbols([f"q_{joint['name']}" for joint in dof_joints])),
             n=n_dof,
         )
         self.speeds = _ModelProperties(
-            names=[f"qd_{joint['name']}" for joint in parser.get_joints()],
-            symbols=Matrix(symbols([f"qd_{joint['name']}" for joint in parser.get_joints()])),
+            names=[f"qd_{joint['name']}" for joint in dof_joints],
+            symbols=Matrix(symbols([f"qd_{joint['name']}" for joint in dof_joints])),
             n=n_dof,
         )
         self.accs = _ModelProperties(
-            names=[f"qdd_{joint['name']}" for joint in parser.get_joints()],
-            symbols=Matrix(symbols([f"qdd_{joint['name']}" for joint in parser.get_joints()])),
+            names=[f"qdd_{joint['name']}" for joint in dof_joints],
+            symbols=Matrix(symbols([f"qdd_{joint['name']}" for joint in dof_joints])),
             n=n_dof,
         )
-        # Passive actuators need to be defined here
-        self.passive_actuators = passive_torques.PassiveTorques(self.dicts["joints"])
+        # Passive actuators need to be defined here. Welds are excluded for the
+        # same reason as above: forward() returns one torque per DOF, so it has
+        # to be built on the same joint list the coordinates were.
+        self._apply_joint_limit_defaults()
+        self.passive_actuators = passive_torques.PassiveTorques(dof_joints)
         passive_actuated_joints = self.passive_actuators.get_actuated_joints()
 
         # Gaurding against no-active-actuator case
@@ -372,8 +638,11 @@ class BiosymModel:
         else:
             active_actuated_joints = []
         
-        actuated_joints = list(dict.fromkeys(active_actuated_joints + passive_actuated_joints))
-        all_joints = [joint["name"] for joint in self.dicts["joints"]]
+        # Indices into tau are positions in the vector of degrees of freedom, so count over the
+        # DOF joints only: self.dicts["joints"] also holds the driven and locked joints (the
+        # coupled knee axes, the wrists), which would shift every index behind them.
+        all_joints = [joint["name"] for joint in dof_joints]
+        actuated_joints = [j for j in dict.fromkeys(active_actuated_joints + passive_actuated_joints) if j in all_joints]
         self.tau = _ForceProperties(
             names=[f"t_{joint}" for joint in all_joints if joint in actuated_joints],
             n=len(actuated_joints),
@@ -591,6 +860,21 @@ class BiosymModel:
                 parent_frame = self.ground_frame if parent_frame is None else parent_frame
                 parent_origin = self.origin if parent_origin is None else parent_origin
 
+                # The joint frame: the parent frame rotated by this body's fixed
+                # joint orientation. OpenSim gives every joint a PhysicalOffsetFrame
+                # on each side, each with its own rotation; the parser folds the
+                # child-side rotation into this body's com/inertia/outgoing offsets
+                # (OsimParser.convert_body_frame) and leaves the parent-side rotation
+                # in body["body_orientation"] for us to apply here.
+                #
+                # Joint axes and slide directions are quantities *of the joint*, so
+                # they live in this frame, not the parent body frame. The positional
+                # offset stays in parent_frame -- OpenSim's parent_offset is measured
+                # in the parent body.
+                joint_frame = _oriented_frame(
+                    f"{body_name}_joint_frame", parent_frame, body.get("body_orientation")
+                )
+
                 body_origin = Point(f"{body_name}_origin")
                 joint_offset = _to_sympy_vector(
                     self.offset.symbols[3 * body_idx : 3 * (body_idx + 1)],
@@ -601,14 +885,9 @@ class BiosymModel:
                 n_hinges = 0
                 for joint in body["joints"]:
                     if joint["type"] == "slide":
-                        joint_offset += (
-                            _to_sympy_vector(joint["axis"], parent_frame)
-                            * self._dynamic_q[self.coordinates.names.index(f"q_{joint['name']}")]
-                        )
-                        joint_speed += (
-                            _to_sympy_vector(joint["axis"], parent_frame)
-                            * self._dynamic_qd[self.speeds.names.index(f"qd_{joint['name']}")]
-                        )
+                        symbol, symbol_dot = self._joint_symbols(joint)
+                        joint_offset += _to_sympy_vector(joint["axis"], joint_frame) * symbol
+                        joint_speed += _to_sympy_vector(joint["axis"], joint_frame) * symbol_dot
                     elif joint["type"] == "hinge":
                         n_hinges += 1
 
@@ -617,7 +896,7 @@ class BiosymModel:
                 self.body_origins[body_name] = body_origin
                 body_frame = ReferenceFrame(f"{body_name}_frame")
 
-                intermediate_frames = [parent_frame]  # We use one frame per rotation
+                intermediate_frames = [joint_frame]  # We use one frame per rotation
                 # We may need to expose intermediate frames for adding joint torques to them
                 idx_h = 0  # hidden iterator to only iterate over hinges
                 hinge_idx = 0  # iterator for all jointss
@@ -625,8 +904,7 @@ class BiosymModel:
                     joint = body["joints"][idx_h]
                     if joint["type"] == "hinge":
                         # Check if we need to add a new frame
-                        symbol = self._dynamic_q[self.coordinates.names.index(f"q_{joint['name']}")]
-                        symbol_dot = self._dynamic_qd[self.speeds.names.index(f"qd_{joint['name']}")]
+                        symbol, symbol_dot = self._joint_symbols(joint)
                         joint_angle = _to_sympy_vector(joint["axis"], intermediate_frames[-1])
                         joint_angvel = _to_sympy_vector(joint["axis"], intermediate_frames[-1])
                         if hinge_idx == n_hinges - 1:
@@ -643,11 +921,13 @@ class BiosymModel:
 
                 if n_hinges == 0:
                     # No rotational DOF (weld joint, or a body with only slides):
-                    # the body's frame is fixed in orientation to its parent.
-                    # Orient as identity (zero rotation) so v2pt_theory has a
-                    # defined angular-velocity path.
-                    body_frame.orient(parent_frame, "Axis", (0, parent_frame.z))
-                    body_frame.set_ang_vel(parent_frame, 0)    
+                    # the body's frame is fixed in orientation to its parent -- but
+                    # fixed *at the joint frame*, not aligned with the parent. A weld
+                    # off a rotated joint frame is exactly where this used to be
+                    # silently wrong. Zero rotation relative to joint_frame keeps a
+                    # defined angular-velocity path for v2pt_theory.
+                    body_frame.orient(joint_frame, "Axis", (0, joint_frame.z))
+                    body_frame.set_ang_vel(joint_frame, 0)
                 
                 self.reference_frames[body_name] = body_frame
                 build_reference_frames(children, body_frame, body_origin)
@@ -669,7 +949,11 @@ class BiosymModel:
                     body_frame,
                 )
                 mass_center_point.set_pos(body_origin, com_pos)
-                mass_center_point.v2pt_theory(body_origin, self.ground_frame, body_frame)
+                # The ground velocity of the mass centre is only needed by Kane's method (compile_eom). Setting it here
+                # differentiates the whole chain above the body, which takes many minutes for deep trees (MS-Human-700's
+                # hands sit 12 hinges below the pelvis); without compile_eom sympy derives it on demand, if ever asked.
+                if self.compile_eom:
+                    mass_center_point.v2pt_theory(body_origin, self.ground_frame, body_frame)
                 self.mass_centers[body_name] = mass_center_point
 
                 # set inertia tensor
@@ -883,6 +1167,11 @@ class BiosymModel:
         self._precompile_fn(self.forcing, (self.default_states, self.default_constants), "forcing_jacobian", jacobian=True)
 
 
+    def _build_fk(self) -> None:
+        """Build the symbolic forward kinematics now (called by `_LazyRun` on the first read of an FK entry)."""
+        self._fk_built = True        # first: _create_fk writes into run, and a read of run must not recurse
+        self._create_fk(True)
+
     def _create_fk(self, get_fk_dot: bool = True) -> None:
         """Create forward kinematics (FK) functions for the model.
 
@@ -1071,7 +1360,18 @@ class BiosymModel:
         Replace the dynamicsymbols in the function with the corresponding v_ states.
         This is needed to get the correct output from the function.
         """
-        # Replace .diff first, then the others
+        # Highest derivative order first: xreplace matches structurally, so
+        # substituting d/dt(q) would not touch d2/dt2(q) and it would survive into
+        # lambdify as an unprintable Derivative.
+        #
+        # A second derivative of q reaches here whenever sympy has to obtain a
+        # point's ground velocity by differentiating its position -- which happens
+        # when one coordinate drives both a slide and a hinge on the same body, as
+        # a CustomJoint with coupled translation axes does (Rajagopal2016's
+        # patellofemoral and walker knee). d2q/dt2 is the acceleration state by
+        # definition, so this is a substitution, not an approximation.
+        function = function.xreplace(
+            dict(zip(self._dynamic_q.diff().diff(), self.accs.symbols)))
         function = function.xreplace(dict(zip(self._dynamic_q.diff(), self.speeds.symbols)))
         function = function.xreplace(dict(zip(self._dynamic_qd.diff(), self.accs.symbols)))
         function = function.xreplace(dict(zip(self._dynamic_q, self.coordinates.symbols)))
@@ -1086,6 +1386,129 @@ class BiosymModel:
         self.run["gc_model_jacobian"] = jax.jit(jax.jacobian(lambda_func))
         self.run["gc_model"] = jax.jit(lambda_func)
         self.contact_model = contact_model
+
+    def _apply_joint_limit_defaults(self) -> None:
+        """Apply a YAML `additional_parameters.joints` block to the joints list::
+
+            joints:
+              jointK2: 5000   # limit-spring stiffness [Nm/rad]
+              jointD: 2       # joint damping [Nms/rad]
+              exclude: [pelvis_tx, ...]   # optional; defaults to the floating base
+
+        These become each joint's `stiffness`/`damping`, which `PassiveTorques`
+        turns into a one-sided spring outside the coordinate's range plus linear
+        damping.
+
+        This matters because the two model sources differ: MuJoCo XML carries
+        per-joint `stiffness`/`damping` attributes that `mujoco_parser` reads
+        directly (which is where the 2D gait models get their 5000 Nm/rad limits),
+        whereas OpenSim keeps end-range behaviour in `CoordinateLimitForce`
+        objects in the ForceSet -- which biosym does not parse, and which many
+        models (Rajagopal2016 among them) do not define at all. Without this,
+        an .osim-sourced model has *zero* passive end-range torque and nothing
+        stops a joint hyperextending.
+
+        Only joints that do not already specify a value are touched, so an
+        explicit per-joint stiffness/damping from the source file always wins.
+        """
+        cfg = getattr(self, "_joint_limit_cfg", None)
+        if not cfg:
+            return
+
+        stiffness = cfg.get("jointK2")
+        damping = cfg.get("jointD")
+        if stiffness is None and damping is None:
+            return
+
+        # The floating base has no anatomical end-range to spring against --
+        # gait2d.xml likewise leaves pelvis_tx/ty/tilt at stiffness 0 while every
+        # anatomical joint gets 5000.
+        exclude = cfg.get("exclude")
+        if exclude is None:
+            exclude = [
+                joint["name"] for joint in self.dicts["joints"]
+                if str(joint.get("parent", "")).lower().startswith("ground")
+            ]
+        exclude = set(exclude)
+
+        applied = []
+        for joint in self.dicts["joints"]:
+            # Driven joints are excluded for the same reason welds are: they own no
+            # coordinate, so `PassiveTorques` (built from dof_joints) never actuates
+            # them and a stiffness here would be dead weight at best. At worst it is
+            # nonsense -- a CustomJoint's secondary *translation* axis would be given
+            # a limit spring in Nm/rad against a range measured in radians.
+            if (joint["name"] in exclude or joint.get("type") == "weld"
+                    or joint.get("driven_by")):
+                continue
+            changed = False
+            if stiffness is not None and not joint.get("stiffness", 0.0):
+                joint["stiffness"] = float(stiffness)
+                changed = True
+            if damping is not None and not joint.get("damping", 0.0):
+                joint["damping"] = float(damping)
+                changed = True
+            if changed:
+                applied.append(joint["name"])
+
+        # Report only joints this actually changed. A source file that already
+        # specifies stiffness/damping (every MuJoCo model does) keeps its own values,
+        # so the common case is that this block is a no-op and should say nothing.
+        if applied:
+            print(f"Joint limits: filled in jointK2={stiffness}, jointD={damping} on "
+                  f"{len(applied)} joint(s) that had none: {sorted(applied)}")
+
+    def _apply_actuator_scale_overrides(self, scale_cfg: dict) -> None:
+        """Set the gain and the control bounds of CoordinateActuators per joint, from a YAML
+        `additional_parameters.actuators.scale` mapping, e.g.::
+
+            scale:
+              default: 10          # u = 1 -> 10 Nm for every joint not listed below
+              arm_flex_r: {scale: 10, max_activation: 5}   # u in [-5, 5] -> up to 50 Nm
+              arm_flex_l: {scale: 10, max_activation: 5}
+
+        Each entry is either a bare number (scale, with max_activation=1) or a
+        {"scale": ..., "max_activation": ...} dict. The state of the actuator is the
+        control u in +/- max_activation and its generalized force is scale * u
+        (``optimal_force``, as in OpenSim). A "default" entry applies to every actuated
+        joint not otherwise listed; joints with neither an explicit entry nor a
+        "default" keep what the model file gave (see actuator_parser._control_bounds).
+        """
+        def _resolve(entry):
+            if isinstance(entry, dict):
+                return float(entry.get("scale", 1.0)), float(entry.get("max_activation", 1.0))
+            return float(entry), 1.0
+
+        default_entry = scale_cfg.get("default")
+        candidates = (
+            self.actuators.models if isinstance(self.actuators, multi_actuator.MultiActuator)
+            else [self.actuators]
+        )
+        for actuator in candidates:
+            if not isinstance(actuator, coordinate_actuator.CoordinateActuator):
+                continue
+            joint_names = [d["joint"] for d in actuator._defs]
+            new_min = list(actuator.bounds["states"]["min"])
+            new_max = list(actuator.bounds["states"]["max"])
+            gain = list(actuator.optimal_force)
+            for idx, jn in enumerate(joint_names):
+                entry = scale_cfg.get(jn, default_entry)
+                if entry is None:
+                    continue
+                scale, max_act = _resolve(entry)
+                gain[idx] = scale
+                new_min[idx] = -max_act
+                new_max[idx] = max_act
+            actuator.optimal_force = jnp.array(gain)
+            actuator.bounds["states"]["min"] = jnp.array(new_min)
+            actuator.bounds["states"]["max"] = jnp.array(new_max)
+
+    def reference_body_weight(self) -> float:
+        """Body weight [N] that normalises contact forces: the mass of all bodies times g."""
+        g_mag = float(np.abs(self.default_constants.g).max())
+        if g_mag <= 0:      # zero gravity: a reference scale is still needed, use standard gravity
+            g_mag = 9.80665
+        return float(sum(self.default_constants.mass)) * g_mag
 
     def _register_actuator_model(self, actuator_model: Any) -> None:
         n_states = actuator_model.get_n_states() if actuator_model is not None else 0
@@ -1113,14 +1536,116 @@ class BiosymModel:
         """Precompile the ABA (Articulated Body Algorithm) and RNEA (Recursive Newton-Euler Algorithm) functions."""
         # The idea is to have aba and rnea inside the model's run dictionary
         rnea_fun = rnea.get_rnea_biosym(self)
-        aba_fun = aba.get_aba_biosym(self)
         self._precompile_fn(rnea_fun, (self.default_states, self.default_constants), "rnea", is_jax_fn=True)
-        self._precompile_fn(aba_fun, (self.default_states, self.default_constants), "aba", is_jax_fn=True)
         self._precompile_fn(rnea_fun, (self.default_states, self.default_constants), "rnea_jacobian", jacobian=True, is_jax_fn=True)
+
+        # Same recursion, but computing ground contact from its own first pass
+        # instead of reading it out of states.ext_forces. Registered alongside
+        # rather than replacing it: run["rnea"] keeps taking external forces as
+        # an input, which is what the OpenSim inverse-dynamics comparisons and
+        # any caller supplying prescribed loads rely on.
+        # (An implicit contact model carries its forces as states, so there is nothing to fuse.)
+        # Fusing needs the contact model's body kinematics (`_kin`); a custom model that reads its forces from its own
+        # states and brings no kinematics of this kind stays on the separate path.
+        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False) \
+                and getattr(self.gc_model, "_kin", None) is not None:
+            rnea_contact_fun = rnea.get_rnea_biosym(self, fuse_contact=True)
+            self._precompile_fn(
+                rnea_contact_fun, (self.default_states, self.default_constants),
+                "rnea_contact", is_jax_fn=True)
+
+        # An implicit contact model's law rows (state - law) from the same first pass, returned next to the torques:
+        # the dynamics constraint appends them to its per-node residual (see constraints.dynamics).
+        if getattr(self, "gc_model", None) is not None and getattr(self.gc_model, "implicit", False) \
+                and hasattr(self.gc_model, "law_rows"):
+            # Registered as the plain jitted function, not through _precompile_fn: that wrapper filters the states to
+            # the 'model' group, which drops the contact states the law rows need.
+            self.run["rnea_law"] = rnea.get_rnea_biosym(self, law=True)
+
+        # ABA's recursion assumes one independent DOF per joint, which a driven
+        # joint breaks (its motion belongs to another coordinate), so ABA is
+        # deliberately not registered for such models -- see
+        # aba._reject_driven_joints. Building the model must still work:
+        # only forward simulation via ABA is withheld, and the RNEA-backed
+        # mass_matrix/forcing pair covers those models instead.
+        if self.driven_joint_names:
+            return
+
+        aba_fun = aba.get_aba_biosym(self)
+        self._precompile_fn(aba_fun, (self.default_states, self.default_constants), "aba", is_jax_fn=True)
         self._precompile_fn(aba_fun, (self.default_states, self.default_constants), "aba_jacobian", jacobian=True, is_jax_fn=True)
+
+        # Contact-fused ABA, for forward simulation that would otherwise have to
+        # evaluate the contact model separately and feed the forces back in.
+        if getattr(self, "gc_model", None) is not None and not getattr(self.gc_model, "implicit", False) \
+                and getattr(self.gc_model, "_kin", None) is not None:
+            aba_contact_fun = aba.get_aba_biosym(self, fuse_contact=True)
+            self._precompile_fn(
+                aba_contact_fun, (self.default_states, self.default_constants),
+                "aba_contact", is_jax_fn=True)
+
+    def _register_rnea_mass_matrix_forcing(self) -> None:
+        """Provide model.run["mass_matrix"]/["forcing"] via RNEA, as a drop-in
+        replacement for the SymPy/Kane-derived versions built in _create_eom.
+
+        RNEA computes tau_req = M(q) qdd + C(q,qd) + g(q) - J(q)^T f_ext in a
+        single O(n) recursive pass (see aba.get_rnea_jax_model's docstring) --
+        it never forms M or the bias term separately. Both can still be
+        recovered from a handful of extra RNEA calls: bias(q,qd) = RNEA(q, qd,
+        qdd=0), and mass-matrix column i = RNEA(q, 0, qdd=e_i) - RNEA(q, 0, 0)
+        (qd=0 kills the Coriolis term, leaving pure gravity to cancel out).
+        That's n+2 RNEA evaluations for an n-DOF model instead of a single
+        symbolic expression -- but since it needs no symbolic derivation at
+        model-build time at all, it sidesteps the SymPy/Kane compile-time
+        explosion for large 3D models entirely (confirmed: rajogopal2016, 39
+        DOF, has compile_eom=True still not finished building after 18+
+        minutes, vs. ~7s for the RNEA-backed path). Benchmarked on the same
+        model at ~0.7ms/call (~2x a single direct RNEA call, not the naively
+        expected ~39x -- jax.vmap batches the per-column RNEA calls
+        efficiently) -- cheap enough for repeated OCP-solver evaluation. See
+        scratch/benchmark_rnea_vs_rnea_massmatrix.py.
+        """
+        rnea = self.run["rnea"]
+        nq = self.accs.n
+        combined_idx = self.tau.combined_idx
+
+        def _full_tau(states):
+            return jnp.zeros(nq, dtype=states.qd.dtype).at[combined_idx].set(states.tau)
+
+        def mass_matrix(states, constants):
+            zero_qd_states = states.replace(qd=jnp.zeros_like(states.qd), qdd=jnp.zeros(nq))
+            g_only = rnea(zero_qd_states, constants)
+
+            def mm_column(e_i):
+                s = states.replace(qd=jnp.zeros_like(states.qd), qdd=e_i)
+                return rnea(s, constants) - g_only
+
+            return jax.vmap(mm_column)(jnp.eye(nq)).T
+
+        def forcing(states, constants):
+            bias = rnea(states.replace(qdd=jnp.zeros(nq)), constants)
+            return _full_tau(states) - bias
+
+        self.run["mass_matrix"] = jax.jit(mass_matrix)
+        self.run["forcing"] = jax.jit(forcing)
 
     def _create_variable_dataframe(self) -> None:
         """Create a dataframe with all variables in the model."""
+        # Scale the force/torque bounds to the model rather than hard-coding
+        # human values. A 34 g mouse and a 70 kg human differ by 2000x in body
+        # weight, and a contact-force variable bounded at +/-100 kN when its
+        # true value is 0.1 N sits at one millionth of its range, which IPOPT
+        # cannot condition. Body weight (N) and the longest segment (m) give
+        # the natural force and torque scales.
+        g_mag = float(np.abs(self.default_constants.g).max())
+        body_weight = float(np.sum(self.default_constants.mass) * g_mag)
+        char_length = float(np.max(np.abs(self.default_constants.offset).reshape(-1, 3).sum(axis=1)))
+        if body_weight <= 0 or char_length <= 0:      # degenerate model
+            body_weight, char_length = 1000.0, 1.0
+        force_limit = 10.0 * body_weight              # peak GRF is well under 1 BW per limb
+        torque_limit = 3.0 * body_weight * char_length
+        moment_limit = 2.0 * body_weight * char_length
+
         df = pd.DataFrame(columns=["type", "name", "x0", "xmin", "xmax"])
         for name in self.state_vector:
             var_type = "state"
@@ -1131,8 +1656,9 @@ class BiosymModel:
                 j_names = [j["name"] for j in self.dicts["joints"]]
                 idx = self.coordinates.names.index(name)
                 curr_joint = self.dicts["joints"][j_names.index(name[2:])]
-                xmin = curr_joint["range"][0] - np.deg2rad(15)  # Allow for some margin
-                xmax = curr_joint["range"][1] + np.deg2rad(15)
+                margin = np.deg2rad(getattr(self, "coordinate_margin_deg", 0.0))
+                xmin = curr_joint["range"][0] - margin
+                xmax = curr_joint["range"][1] + margin
                 x0 = self.default_states.q[idx]
             elif name.startswith("qd_"):
                 idx = self.speeds.names.index(name)
@@ -1145,25 +1671,18 @@ class BiosymModel:
                 xmax = 300
                 x0 = self.default_states.qdd[idx]
             elif name.startswith("f_"):
-                # External forces, up to 100 kN seems reasonable
                 idx = self.ext_forces.names.index(name)
-                xmin = -100000
-                xmax = 100000
+                xmin, xmax = -force_limit, force_limit
                 x0 = self.default_states.ext_forces[idx]
             elif name.startswith("m_"):
                 idx = self.ext_torques.names.index(name)
-                xmin = -10000
-                xmax = 10000
+                xmin, xmax = -moment_limit, moment_limit
                 x0 = self.default_states.ext_torques[idx]
             elif name.startswith("t_"):
-                # Joint moments, up to 1000 Nm seems reasonable
-                # Might need adjustment later, hardcoding isn't great
                 idx = self.tau.names.index(name)
-                xmin = -1000
-                xmax = 1000
+                xmin, xmax = -torque_limit, torque_limit
                 x0 = self.default_states.tau[idx]
 
-            # @todo: parse limits and find reasonable limits
             df.loc[len(df)] = [var_type, name, x0, xmin, xmax]
 
         x0 = self.default_constants.flatten()
@@ -1173,6 +1692,67 @@ class BiosymModel:
             xmax = np.inf
             df.loc[len(df)] = [var_type, name, x0[i], xmin, xmax]
         self.variables = df
+
+    def _joint_symbols(self, joint):
+        """(value, rate) symbols for a flat joint's motion.
+
+        A free joint uses its own q/qd. A *driven* joint has no q of its own: a
+        CoordinateCouplerConstraint makes it `scale * q_driver + offset`, so it is
+        expressed in the driver's symbols and its rate is `scale * qd_driver`. The
+        body therefore still moves -- it just contributes no decision variable, and
+        Kane picks up its inertia through the driver's partial velocities.
+        """
+        driven = joint.get("driven_by")
+        if not driven:
+            q = self._dynamic_q[self.coordinates.names.index(f"q_{joint['name']}")]
+            qd = self._dynamic_qd[self.speeds.names.index(f"qd_{joint['name']}")]
+            return q, qd
+
+        driver = driven["coordinate"]
+        poly = driven.get("poly", [driven["offset"], driven["scale"]])
+        if driver is None:
+            # A locked coordinate: constant value, zero rate. No driver exists to
+            # express it in, which is exactly what `None` records.
+            return poly[0], 0
+        q = self._dynamic_q[self.coordinates.names.index(f"q_{driver}")]
+        qd = self._dynamic_qd[self.speeds.names.index(f"qd_{driver}")]
+
+        # value = sum(c_k q^k), rate = d(value)/dq * qd by the chain rule. Kane
+        # needs the rate to be the exact derivative of the value, or the partial
+        # velocities no longer match the configuration and the generalized forces
+        # come out wrong -- so both are built from the same coefficients.
+        value = sum(c * q ** k for k, c in enumerate(poly))
+        rate = sum(k * c * q ** (k - 1) for k, c in enumerate(poly) if k >= 1) * qd
+        return value, rate
+
+    @property
+    def driven_joint_names(self):
+        """Names of every joint that moves but owns no degree of freedom.
+
+        A superset of `driven_coordinates`: besides coupler-driven coordinates it
+        includes a CustomJoint's secondary transform axes, which are functions of
+        an axis handled earlier in the same joint and never appear as OpenSim
+        coordinates at all. Use this, not `driven_coordinates`, to decide whether
+        a backend can handle the model.
+        """
+        return sorted(
+            joint["name"]
+            for body in self.dicts["bodies"]
+            for joint in body.get("joints", [])
+            if joint.get("driven_by")
+        )
+
+    @property
+    def fk_body_names(self):
+        """Body names in the order `run["FK"]` returns their positions.
+
+        This is the pre-order depth-first traversal of the topology tree used to
+        build `body_origins`, which is *not* the order of `dicts["bodies"]` (for
+        Rajagopal2016 the patella sits at index 6 here but index 3 there). Zipping
+        FK output against `dicts["bodies"]` therefore silently misattributes every
+        position after the first divergence.
+        """
+        return list(self.body_origins.keys())
 
     @property
     def opt_states(self):
@@ -1212,6 +1792,14 @@ class BiosymModel:
                 gc_path = os.path.join(model_dir, gc_file)
                 if os.path.exists(gc_path):
                     with open(gc_path, "rb") as f:
+                        hasher.update(f.read())
+            except KeyError:
+                pass
+            try:
+                data_file = cfg["model"]["additional_parameters"]["actuators"]["muscle_data"]
+                data_path = os.path.join(model_dir, data_file)
+                if data_file != "auto" and os.path.exists(data_path):
+                    with open(data_path, "rb") as f:
                         hasher.update(f.read())
             except KeyError:
                 pass
@@ -1285,6 +1873,8 @@ class BiosymModel:
             self._precompile_fn(self.run["FK_dot_uncompiled"], (self.default_states, self.default_constants), "FK_dot")
         if "FK_ddot_uncompiled" in self.run:
             self._precompile_fn(self.run["FK_ddot_uncompiled"], (self.default_states, self.default_constants), "FK_ddot")
+        if not self._fk_built:
+            self.run = _LazyRun(self, self.run)      # after the lines above: their reads of `run` must not build the FK
 
         # 2. Dynamics JAX functions
         if hasattr(self, "confun"):
@@ -1309,6 +1899,32 @@ def _slice(dictionary: dict[str, Any]) -> slice:
     return np.arange(dictionary["idx"], dictionary["idx"] + dictionary["n"])
 
 
+def _oriented_frame(name: str, parent_frame: ReferenceFrame, orientation) -> ReferenceFrame:
+    """A frame fixed in `parent_frame`, rotated by body-fixed XYZ Euler `orientation`.
+
+    Returns `parent_frame` itself when the rotation is absent or zero, so models
+    without joint-frame rotations (every MuJoCo-sourced model, and the many OpenSim
+    joints whose frames are axis-aligned) build exactly the symbolic expressions
+    they did before -- no extra frames, no change in generated code.
+
+    The rotation is baked in as numbers rather than symbols: joint frames are fixed
+    model geometry, never optimised, so making them symbolic would grow the constant
+    vector and every Jacobian for no benefit.
+    """
+    if orientation is None:
+        return parent_frame
+    angles = np.asarray(orientation, dtype=float).reshape(-1)
+    if angles.size != 3 or not np.any(angles):
+        return parent_frame
+
+    frame = ReferenceFrame(name)
+    # rotation_matrix_xyz maps joint-frame vectors into the parent frame, i.e. it is
+    # parent.dcm(joint) -- which is exactly what SymPy's "DCM" orientation expects.
+    frame.orient(parent_frame, "DCM", Matrix(uf.rotation_matrix_xyz(angles)))
+    frame.set_ang_vel(parent_frame, 0)
+    return frame
+
+
 def _to_sympy_vector(values: list[Any], reference_frame: ReferenceFrame) -> Any:
     """
     Convert a list of positional or directional values to a sympy.physics.mechanics.Vector.
@@ -1326,11 +1942,15 @@ def _to_sympy_vector(values: list[Any], reference_frame: ReferenceFrame) -> Any:
     return values[0] * reference_frame.x + values[1] * reference_frame.y + values[2] * reference_frame.z
 
 
+# Bumped whenever a change to model construction makes older cached models wrong (v2: tau indices in DOF space).
+_MODEL_CACHE_VERSION = 3
+
+
 def load_model(
     model_file: str,
     force_rebuild: bool = False,
-    compile_eom: bool = True,
-    fit_muscle_paths: bool = False,
+    compile_eom: bool = False,
+    fit_muscle_paths: bool | None = None,
 ) -> "BiosymModel":
     """Load a model from a file with caching support.
 
@@ -1341,15 +1961,17 @@ def load_model(
     force_rebuild : bool, optional
         If True, rebuild model even if cached version exists, by default False
     compile_eom : bool, optional
-        If True, compile symbolic equations of motion and JAX functions, by default True
-    fit_muscle_paths : bool, optional
-        OSIM models only. If True, fit muscle-tendon-length-vs-joint-angle
-        polynomials for every OpenSim muscle (see BiosymModel.__init__ -- this
-        is genuinely expensive, several minutes for a model with ~80 muscles).
-        The whole built model (including the fitted polynomials) is
-        cloudpickled to the cache below, so that cost is only ever paid once
-        per model file; subsequent load_model calls with the same flags load
-        the already-fitted model straight from the cache. By default False.
+        If True, compile symbolic equations of motion and JAX functions, by default False
+    fit_muscle_paths : bool or None, optional
+        OSIM models only. ``None`` (default) fits the path of every muscle that
+        needs one and has none yet, when the model is not in the cache yet (see
+        BiosymModel.__init__ -- this is expensive, several minutes for a model
+        with ~90 muscles; the fits are cached too); ``True`` refits every muscle
+        that needs a path; ``False`` fits none and skips the muscles that need
+        a path (``BiosymModel.fit_muscle_paths`` fits them afterwards). The whole built model (including
+        the fitted polynomials) is cloudpickled to the cache below, so that
+        cost is only ever paid once per model file; subsequent load_model calls
+        with the same flags load the already-fitted model from the cache.
 
     Returns
     -------
@@ -1381,8 +2003,9 @@ def load_model(
     os.makedirs(cache_dir, exist_ok=True)
     precision_tag = "x64" if bool(jax.config.read("jax_enable_x64")) else "x32"
     eom_tag = "eom" if compile_eom else "noeom"
-    muscle_tag = "musclefit" if fit_muscle_paths else "nomusclefit"
-    cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}.cpkl")
+    muscle_tag = {None: "musclefitauto", True: "musclefit", False: "nomusclefit"}[
+        None if fit_muscle_paths is None else bool(fit_muscle_paths)]
+    cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}_v{_MODEL_CACHE_VERSION}.cpkl")
 
     if not force_rebuild and os.path.exists(cache_path):
         print(f"Loading model from cache: {os.path.basename(cache_path)}")
@@ -1484,3 +2107,4 @@ if __name__ == "__main__":
         "gc_model jacobian shape:",
         model.run["gc_model_jacobian"](states, constants)[0].model.shape,
     )
+    

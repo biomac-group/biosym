@@ -2,8 +2,9 @@ collocation:
   name: script2d_torque_driven
   description: Setup file for 2D gait model with torque-driven actuators
   settings:
-    model: tests/models/gait2d/gait2d.yaml
-    #model: tests/models/gait2d_torque/gait2d_torque.yaml
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
+    # model: tests/models/gait2d/gait2d.yaml
+    model: tests/models/gait2d_torque/gait2d_torque.yaml
     #model: tests/models/pendulum.xml
     nnodes: 1
     discretization:
@@ -16,10 +17,9 @@ collocation:
 
   objectives:
     - name: effort_term
-    #- name: torque_term
       weight: 1
       args:
-        exponent: 4 # Somehow this works best
+        exponent: 2
 
 
   constraints:

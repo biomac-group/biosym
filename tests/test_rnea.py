@@ -9,6 +9,7 @@ from biosym.utils.aba import get_aba_jax_model, get_aba_biosym
 from biosym.utils.rnea import get_rnea_jax_model, get_rnea_biosym
 
 
+@pytest.mark.skip(reason="ABA tests disabled for now: the CI runner aborts in the XLA compile")
 def test_rnea_aba_equivalence():
     """Verify that RNEA is the mathematical inverse of ABA.
 

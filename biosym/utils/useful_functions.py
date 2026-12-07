@@ -1,6 +1,7 @@
 import contextlib
 import csv
 import re
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -8,22 +9,38 @@ import pandas as pd
 import jax
 import jax.numpy as jnp
 
-def rotation_matrix_xyz(angles, force_2d=False):
-    """Create rotation matrix from body-fixed XYZ Euler angles (in radians).
-    
+def rotation_matrix_xyz(angles, force_2d=False, degrees=False):
+    """Create rotation matrix from body-fixed (intrinsic) XYZ Euler angles, in radians.
+
+    Returns `Rx @ Ry @ Rz`, i.e. rotate about the body's own x, then its new y, then
+    its new z. This is the convention both source formats use:
+      * OpenSim `PhysicalOffsetFrame.orientation` -- `SimTK::Rotation` with
+        `BodyRotationSequence, XYZ`;
+      * MuJoCo `euler` under the default `eulerseq="xyz"`.
+
+    Historically this returned `Rz @ Ry @ Rx` while documenting itself as body-fixed
+    XYZ. That is body-fixed *ZYX* (equivalently space-fixed XYZ) and differs from
+    OpenSim by far more than a transpose -- for the ~90 deg joint frames in
+    Rajagopal2016 it put whole limb segments in the wrong place. `rot_mat_to_xyz`
+    was the exact inverse of the wrong convention, so round-tripping hid it.
+
     Parameters
     ----------
     angles : array-like
-        [rx, ry, rz] Euler angles in radians
+        ``[rx, ry, rz]`` Euler angles. Values are interpreted as radians by
+        default and as degrees when ``degrees=True``.
     force_2d : bool, optional
-        If True, only apply X rotation for planar motion. Default is False.
-    
+        If True, only apply Z rotation for planar motion. Default is False.
+    degrees : bool, optional
+        Interpret ``angles`` as degrees and convert them to radians internally.
+        Default is False.
+
     Returns
     -------
     np.ndarray
-        3x3 rotation matrix
+        3x3 rotation matrix mapping body-frame vectors into the parent frame.
     """
-    rx, ry, rz = angles
+    rx, ry, rz = np.deg2rad(angles) if degrees else angles
     
     # Rotation around X axis
     Rx = np.array([
@@ -47,25 +64,32 @@ def rotation_matrix_xyz(angles, force_2d=False):
     ])
     
     if force_2d:
-        # For 2D planar model in XY plane, only use Z rotation
+        # For a 2D planar model in the XY plane, only use Z rotation.
         return Rz
-    
-    # Body-fixed XYZ: R = Rz * Ry * Rx
-    return Rz @ Ry @ Rx
+
+    # Body-fixed (intrinsic) XYZ: R = Rx * Ry * Rz
+    return Rx @ Ry @ Rz
 
 def rot_mat_to_xyz(R):
-    """Extracts intrinsic Body-Fixed X-Y-Z Euler angles from a rotation matrix.
-    Inverse of the rotation_matrix_xyz"""
-    ry = np.arcsin(np.clip(-R[2, 0], -1.0, 1.0))
-    
-    # Handle Gimbal Lock edge cases
-    if np.abs(np.abs(ry) - np.pi/2) < 1e-6:
+    """Extract body-fixed (intrinsic) XYZ Euler angles from a rotation matrix.
+
+    Exact inverse of `rotation_matrix_xyz`. For R = Rx(a) Ry(b) Rz(c):
+        R[0, 2] =  sin(b)
+        R[0, 0] =  cos(b) cos(c),  R[0, 1] = -cos(b) sin(c)
+        R[1, 2] = -sin(a) cos(b),  R[2, 2] =  cos(a) cos(b)
+    """
+    ry = np.arcsin(np.clip(R[0, 2], -1.0, 1.0))
+
+    # Gimbal lock: cos(ry) == 0, so only (rx - rz) or (rx + rz) is determined.
+    # Fix rx = 0 and put the whole rotation into rz, as the previous
+    # implementation did for its own convention.
+    if np.abs(np.abs(R[0, 2]) - 1.0) < 1e-6:
         rx = 0.0
-        rz = np.sign(ry) * np.arctan2(R[0, 1], R[0, 2])
+        rz = np.arctan2(-R[1, 0], R[1, 1])
     else:
-        rx = np.arctan2(R[2, 1], R[2, 2])
-        rz = np.arctan2(R[1, 0], R[0, 0])
-        
+        rx = np.arctan2(-R[1, 2], R[2, 2])
+        rz = np.arctan2(-R[0, 1], R[0, 0])
+
     return np.array([rx, ry, rz])
 
 def rotate_xy(arr, *, angle_deg=None, angle_rad=None, x_col=0, y_col=1, copy=True):
@@ -126,7 +150,6 @@ def rotate_xy(arr, *, angle_deg=None, angle_rad=None, x_col=0, y_col=1, copy=Tru
     a[..., y_col] = y_new
     return a
 
-
 def resample_dataframe(df: pd.DataFrame, n_points: int, time_column: str | None = None) -> pd.DataFrame:
     """Resample all columns in a DataFrame to a fixed number of points.
 
@@ -171,6 +194,17 @@ def read_trc(filepath: str) -> pd.DataFrame:
     # read all lines to detect header rows
     with open(filepath, encoding="utf-8", errors="ignore") as f:
         lines = f.read().splitlines()
+
+    units = None
+    for i, line in enumerate(lines):
+        labels = [t for t in re.split(r"[\t, ]+", line.strip()) if t]
+        if "Units" not in labels or i + 1 >= len(lines):
+            continue
+        values = [t for t in re.split(r"[\t, ]+", lines[i + 1].strip()) if t]
+        units_idx = labels.index("Units")
+        if units_idx < len(values):
+            units = values[units_idx].lower()
+        break
 
     # find the header line with Frame and Time (the marker names row)
     hdr_idx = None
@@ -250,15 +284,51 @@ def read_trc(filepath: str) -> pd.DataFrame:
         with pd.option_context("mode.chained_assignment", None), contextlib.suppress(Exception):
             df["Time"] = df["Time"].astype(float)
 
+    unit_scale_to_m = {
+        "m": 1.0,
+        "meter": 1.0,
+        "meters": 1.0,
+        "metre": 1.0,
+        "metres": 1.0,
+        "mm": 1e-3,
+        "millimeter": 1e-3,
+        "millimeters": 1e-3,
+        "millimetre": 1e-3,
+        "millimetres": 1e-3,
+        "cm": 1e-2,
+        "centimeter": 1e-2,
+        "centimeters": 1e-2,
+        "centimetre": 1e-2,
+        "centimetres": 1e-2,
+    }
+    if units is not None:
+        scale = unit_scale_to_m.get(units)
+        if scale is None:
+            warnings.warn(
+                f"Unknown TRC length unit '{units}' in {filepath}; marker coordinates were left unchanged.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        elif scale != 1.0:
+            marker_cols = [
+                c for c in df.columns
+                if c.endswith("_X") or c.endswith("_Y") or c.endswith("_Z")
+            ]
+            df[marker_cols] = df[marker_cols] * scale
+        df.attrs["source_units"] = units
+        df.attrs["units"] = "m"
+
     return df
 
 
-def read_mot(filepath: str) -> pd.DataFrame:
+def read_mot(filepath: str, *, convert_degrees: bool = True) -> pd.DataFrame:
     """
     Reads a .mot file with a header ending in 'endheader'.
     Returns a DataFrame.
-    If header contains 'inDegrees=yes' (case-insensitive), numeric data
-    columns (except 'time' or 'frame') are converted from degrees to radians.
+    If ``convert_degrees`` is true and the header contains ``inDegrees=yes``,
+    numeric data columns except time/frame are converted to radians. GRF files
+    should pass ``convert_degrees=False`` because their values are forces,
+    points, and torques rather than generalized coordinates.
     """
     header = {}
     header_end_line = None
@@ -287,8 +357,12 @@ def read_mot(filepath: str) -> pd.DataFrame:
     df = pd.read_csv(filepath, sep=r"\s+", skiprows=header_end_line + 1)
 
     # Check inDegrees flag (accept 'yes','true','1','y' as true)
-    in_degrees_val = header.get("inDegrees")
-    if in_degrees_val and in_degrees_val.strip().lower() in ("yes", "true", "1", "y"):
+    in_degrees_val = header.get("indegrees")
+    if (
+        convert_degrees
+        and in_degrees_val
+        and in_degrees_val.strip().lower() in ("yes", "true", "1", "y")
+    ):
         # Convert numeric columns except typical time/frame columns
         numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
         cols_to_convert = [

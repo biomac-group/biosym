@@ -12,14 +12,17 @@ class Hill2d(BaseActuator):
     It is also purpose-built for direct collocation, and needs adjustments to work in a forward simulation setting,
     and might not perform well in DL scenarios.
 
-    Why to not optimize for e as in BioMacSimToolbox:
-    Activating e every 4th node (dt=0.01): c = 0.25 -> a = [0,1,0.66,0.33] - average: 0.5
-    Activating e every 2nd node (dt=0.01): c = 0.5 -> a = [0.66,1,0.66,1] - average: 0.83
-    Activating e continuously (dt=0.01), e = 0.5 -> c = 0.25 -> a = 0.5 - average: 0.5
-    Activating e continuously (dt=0.01), e = 0.707 -> c = 0.5 -> a = 0.707 - average: 0.707 --> Lower than when jittering e
-    Even worse:
-    Activating e every 2nd node (dt=0.02): c = 0.5 -> a = [0, *2, 1.33, *0.67, 0.44,*1.67, 0.89, *1.33, 0.88] - average: 1.02
-    Activating e strategically 1 (dt=0.02): c = 0.375 -> a = [0, *2, 1.33, 0.87, 0.58, *1.62, 1.07, 0.71, *1.29] - average: 1.05 --> This must be super bad for IPOPT
+    Why to not optimize for e as in BioMacSimToolbox::
+
+        Activating e every 4th node (dt=0.01): c = 0.25 -> a = [0,1,0.66,0.33] - average: 0.5
+        Activating e every 2nd node (dt=0.01): c = 0.5 -> a = [0.66,1,0.66,1] - average: 0.83
+        Activating e continuously (dt=0.01), e = 0.5 -> c = 0.25 -> a = 0.5 - average: 0.5
+        Activating e continuously (dt=0.01), e = 0.707 -> c = 0.5 -> a = 0.707 - average: 0.707 --> Lower than when jittering e
+
+    Even worse::
+
+        Activating e every 2nd node (dt=0.02): c = 0.5 -> a = [0, *2, 1.33, *0.67, 0.44,*1.67, 0.89, *1.33, 0.88] - average: 1.02
+        Activating e strategically 1 (dt=0.02): c = 0.375 -> a = [0, *2, 1.33, 0.87, 0.58, *1.62, 1.07, 0.71, *1.29] - average: 1.05 --> This must be super bad for IPOPT
 
     So i think all we need to account for activation / deactivation dynamics is that the \\dot{a} is limited by [1/t_act, 1/t_deact]
 
@@ -531,10 +534,24 @@ class Hill2d(BaseActuator):
                     from biosym.constraints.periodicity import get_symmetry_indices
 
                     full = get_symmetry_indices(model)
-                    offset = model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+                    # A member of a MultiActuator starts later in the combined block.
+                    offset = (model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+                              + getattr(self, "_state_start", 0))
                     return jnp.array([full[offset + i] - offset for i in range(n_states)])
                 return jnp.arange(n_states)
         return None
+
+    def _activation_residual(self, a_curr, e_curr, a_prev, e_prev, h):
+        """Residual of the activation dynamics over one step, ``a[t+1]`` against its prediction.
+
+        The default is the exact exponential step from the previous node (``_activation_pred``; ``e_curr`` is not used).
+        A subclass with another discretisation overrides this; its constraint Jacobian is then built by autodiff, since the
+        structured blocks assume the default form.
+        """
+        return a_curr - self._activation_pred(a_prev, e_prev, h)
+
+    def _uses_default_activation_step(self):
+        return type(self)._activation_residual is Hill2d._activation_residual
 
     def _activation_pred(self, a_prev, e_prev, h):
         """
@@ -551,6 +568,196 @@ class Hill2d(BaseActuator):
         Tdeact = self.muscle_constants["Tdeact"].squeeze(-1)
         tau_inv = e_prev / Tact + (1 - e_prev) / Tdeact
         return e_prev + (a_prev - e_prev) * jnp.exp(-tau_inv * h)
+
+    def _equilibrium_partials(self, Lm, Lce, a, Lce_dot, constants, model):
+        """The four partials of the force-equilibrium residual, elementwise.
+
+        The residual is, per muscle, a scalar function of four scalars --
+        (Lm, Lce, a, Lce_dot) -- so all four partials come from four forward-mode
+        JVPs evaluated on the whole (n_actuators, n_nodes) array at once. Cost is
+        four muscle-equation evaluations, independent of muscle and node count.
+
+        This exists because the obvious alternative, `jax.jacobian` of the
+        residual w.r.t. the whole per-node state vector, costs one *reverse pass
+        per muscle* (92 on gait3d) whatever the sparsity of the result. Measured:
+        113 ms against 2.8 ms here. Declaring better sparsity does not help --
+        gathering the autodiff output down to its true nonzeros changes its cost
+        by 0.99x, because the passes, not the zeros, are the cost. See
+        `scratch/probe_jacobian_dce.py` and `muscle_model_review.md`.
+
+        Returns (d/dLm, d/dLce, d/da, d/dLce_dot), each shaped like `Lce`.
+        """
+        def residual(Lm, Lce, a, Lce_dot):
+            F_ce, F_see, F_pee = self._muscle_equations_from_length(
+                Lm, Lce, a, Lce_dot, constants, model)
+            return (F_see - F_ce - F_pee) / self.muscle_constants["fmax"]
+
+        primals = (Lm, Lce, a, Lce_dot)
+        out = []
+        for k in range(4):
+            tangents = tuple(jnp.ones_like(p) if i == k else jnp.zeros_like(p)
+                             for i, p in enumerate(primals))
+            out.append(jax.jvp(residual, primals, tangents)[1])
+        return out
+
+    def _activation_partials(self, a_prev, e_prev, h):
+        """(d/da_prev, d/de_prev, d/dh) of `_activation_pred`, elementwise.
+
+        Same argument as `_equilibrium_partials`: activation dynamics are
+        elementwise in muscle index, so the Jacobian of the whole block is three
+        forward-mode JVPs over the full (n_nodes, n_actuators) array rather than
+        one reverse pass per muscle. `dc2/da_curr` is exactly 1 and is not
+        computed at all.
+
+        Returns three arrays shaped like `a_prev`.
+        """
+        def pred(a_prev, e_prev, h):
+            return self._activation_pred(a_prev, e_prev, h)
+
+        primals = (a_prev, e_prev, h)
+        out = []
+        for k in range(3):
+            tangents = tuple(jnp.ones_like(p) if i == k else jnp.zeros_like(p)
+                             for i, p in enumerate(primals))
+            out.append(jax.jvp(pred, primals, tangents)[1])
+        return out
+
+    def _structured_activation_blocks(self, states_dict, h, nnodes, nvpn):
+        """The (curr, prev, h) activation-dynamics Jacobian blocks for node
+        pairs 1..nnodes-1.
+
+        `c2_i = a_curr_i - a_pred(a_prev_i, e_prev_i, h)` touches exactly three
+        decision variables per row -- its own activation at this node, and its
+        own activation and excitation at the predecessor -- plus `dur`. The
+        blocks are returned in the same dense-per-node shape the autodiff path
+        produced, so (rows, cols) and `get_nnz` are unchanged.
+        """
+        if not self._uses_default_activation_step():
+            return None
+        n_m = self.n_actuators
+        n_nodes = nnodes - 1
+        prev = states_dict[0 : nnodes - 1]
+        a_prev = prev.actuator_model[:, self.idx["a"]]
+        e_prev = prev.actuator_model[:, self.idx["e"]]
+
+        d_a, d_e, d_h = self._activation_partials(a_prev, e_prev, h[:, None])
+
+        # Column layout matches States.to_array(): the actuator states sit last,
+        # laid out [Lce, a, e] per muscle-block (see __init__'s self.idx).
+        act_off = nvpn - self.get_n_states()
+        diag = jnp.arange(n_m)
+
+        block_curr = jnp.zeros((n_nodes, n_m, nvpn), dtype=a_prev.dtype)
+        block_curr = block_curr.at[:, diag, act_off + n_m + diag].set(1.0)
+
+        block_prev = jnp.zeros((n_nodes, n_m, nvpn), dtype=a_prev.dtype)
+        block_prev = block_prev.at[:, diag, act_off + n_m + diag].set(-d_a)
+        block_prev = block_prev.at[:, diag, act_off + 2 * n_m + diag].set(-d_e)
+
+        return (block_curr.reshape(n_nodes, -1),
+                block_prev.reshape(n_nodes, -1),
+                -d_h)
+
+    def _structured_wrap_blocks(self, states_dict, h_wrap, nnodes, nvpn, mirror):
+        """The activation-dynamics blocks for the periodic wrap constraint `c3`.
+
+        Same constraint as `c2`, but the predecessor is the (mirrored) last
+        node, so muscle `i`'s row reads the last node's state at the *mirror
+        partner's* column. The partials are still elementwise -- only where they
+        land changes.
+        """
+        if not self._uses_default_activation_step():
+            return None
+        n_m = self.n_actuators
+        mirror_a = mirror[self.idx["a"]]
+        mirror_e = mirror[self.idx["e"]]
+
+        last = states_dict[nnodes - 1]
+        a_prev = last.actuator_model[mirror_a]
+        e_prev = last.actuator_model[mirror_e]
+
+        d_a, d_e, d_h = self._activation_partials(
+            a_prev, e_prev, jnp.asarray(h_wrap, dtype=a_prev.dtype))
+
+        act_off = nvpn - self.get_n_states()
+        diag = jnp.arange(n_m)
+
+        block_curr = jnp.zeros((n_m, nvpn), dtype=a_prev.dtype)
+        block_curr = block_curr.at[diag, act_off + n_m + diag].set(1.0)
+
+        block_prev = jnp.zeros((n_m, nvpn), dtype=a_prev.dtype)
+        block_prev = block_prev.at[diag, act_off + mirror_a].set(-d_a)
+        block_prev = block_prev.at[diag, act_off + mirror_e].set(-d_e)
+
+        return block_curr.reshape(-1), block_prev.reshape(-1), -d_h
+
+    def _structured_equilibrium_blocks(self, states_dict, globals_dict, settings,
+                                       model, constants, nnodes, nvpn):
+        """The (curr, prev, h) force-equilibrium Jacobian blocks for node pairs
+        1..nnodes-1, built from the constraint's own structure.
+
+        Returns arrays shaped exactly as the autodiff path's
+        `jac_*.to_array().reshape(nnodes-1, -1)` -- so the emitted (rows, cols)
+        and `get_nnz` are unchanged; only how the numbers are obtained differs.
+        Returns None for actuator models that cannot supply
+        `_muscle_equations_from_length` (Hill2d's own gait2d curves), which then
+        keep the autodiff path.
+
+        The structure, established in `scratch/probe_muscle_structure.py`:
+        a muscle's residual depends on `q` only through its own scalar
+        muscle-tendon length (rank-1 residual 4e-16 against the moment arm the
+        model already computes), on nothing in `qd` or `gc_model`, and on three
+        actuator states. So:
+
+            dc/dq_j        = dc/dLm * (-moment_arm_j)
+            dc/dLce(curr)  = dc/dLce + dc/dLce_dot / h
+            dc/da(curr)    = dc/da
+            dc/dLce(prev)  = -dc/dLce_dot / h
+            dc/dh          = -dc/dLce_dot * Lce_dot / h
+        """
+        if not hasattr(self, "_muscle_equations_from_length"):
+            return None
+        if not hasattr(self, "_length_and_moment_arm"):
+            return None
+
+        from biosym.constraints.dynamics import _node_h
+
+        curr = states_dict[1:nnodes]
+        prev = states_dict[0 : nnodes - 1]
+        h = _node_h(globals_dict, settings, nnodes - 1)
+        n_m = self.n_actuators
+        n_q = model.coordinates.n
+        n_nodes = nnodes - 1
+
+        Lm, moment_arm = self._length_and_moment_arm(curr.q.T)
+        Lce = curr.actuator_model[:, self.idx["Lce"]].T
+        a = curr.actuator_model[:, self.idx["a"]].T
+        Lce_prev = prev.actuator_model[:, self.idx["Lce"]].T
+        Lce_dot = (Lce - Lce_prev) / h[None, :]
+
+        d_Lm, d_Lce, d_a, d_v = self._equilibrium_partials(
+            Lm, Lce, a, Lce_dot, constants, model)
+
+        # Column layout matches States.to_array(): q, qd, gc_model, then the
+        # actuator states last -- so the actuator offset is taken from the end
+        # rather than assuming gc_model's width.
+        act_off = nvpn - self.get_n_states()
+        diag = jnp.arange(n_m)
+
+        block_curr = jnp.zeros((n_nodes, n_m, nvpn), dtype=Lce.dtype)
+        block_curr = block_curr.at[:, :, :n_q].set(
+            (d_Lm[:, None, :] * (-moment_arm)).transpose(2, 0, 1))
+        block_curr = block_curr.at[:, diag, act_off + diag].set(
+            (d_Lce + d_v / h[None, :]).T)
+        block_curr = block_curr.at[:, diag, act_off + n_m + diag].set(d_a.T)
+
+        block_prev = jnp.zeros((n_nodes, n_m, nvpn), dtype=Lce.dtype)
+        block_prev = block_prev.at[:, diag, act_off + diag].set((-d_v / h[None, :]).T)
+
+        block_h = (d_v * (-Lce_dot / h[None, :])).T
+        return (block_curr.reshape(n_nodes, -1),
+                block_prev.reshape(n_nodes, -1),
+                block_h)
 
     def _lce_dot_trajectory(self, inner_states, globals_dict, settings, model, nnodes):
         """
@@ -605,8 +812,8 @@ class Hill2d(BaseActuator):
             a_prev = inner_states.actuator_model[: nnodes - 1, self.idx["a"]]
             e_prev = inner_states.actuator_model[: nnodes - 1, self.idx["e"]]
             a_curr = inner_states.actuator_model[1:nnodes, self.idx["a"]]
-            a_pred = self._activation_pred(a_prev, e_prev, h[:, None])
-            c2 = (a_curr - a_pred).reshape(-1)  # shape (n_actuators * (nnodes - 1),)
+            e_curr = inner_states.actuator_model[1:nnodes, self.idx["e"]]
+            c2 = self._activation_residual(a_curr, e_curr, a_prev, e_prev, h[:, None]).reshape(-1)  # (n_actuators * (nnodes - 1),)
             c1 = jnp.concatenate([c1, c2], axis=0)
 
             mirror = self._periodic_actuator_mirror(model, settings)
@@ -616,8 +823,8 @@ class Hill2d(BaseActuator):
                 a_prev_wrap = last[mirror[self.idx["a"]]]
                 e_prev_wrap = last[mirror[self.idx["e"]]]
                 a_curr_wrap = inner_states.actuator_model[0, self.idx["a"]]
-                a_pred_wrap = self._activation_pred(a_prev_wrap, e_prev_wrap, h_wrap)
-                c3 = a_curr_wrap - a_pred_wrap  # shape (n_actuators,)
+                e_curr_wrap = inner_states.actuator_model[0, self.idx["e"]]
+                c3 = self._activation_residual(a_curr_wrap, e_curr_wrap, a_prev_wrap, e_prev_wrap, h_wrap)  # (n_actuators,)
                 c1 = jnp.concatenate([c1, c3], axis=0)
         else:
             # No time dimension for activation dynamics to act over: pin e to
@@ -722,9 +929,21 @@ class Hill2d(BaseActuator):
 
             node_indices = jnp.arange(1, nnodes)
             h_pairs = _node_h(globals_dict, settings, nnodes - 1)  # step into nodes 1..nnodes-1
-            jac_curr, jac_prev, jac_h = jax.jit(
-                jax.vmap(jax.jacobian(c1_pair, argnums=(0, 1, 2)), in_axes=(0, 0, 0, None))
-            )(states_dict[1:nnodes], states_dict[0 : nnodes - 1], h_pairs, constants)
+            # This is the bulk of the block -- (nnodes-1) of nnodes node pairs --
+            # and the only part worth building structurally. The single-node
+            # branches above keep their autodiff form: one node each, so the
+            # pass count that makes this expensive does not bite there.
+            structured = self._structured_equilibrium_blocks(
+                states_dict, globals_dict, settings, model, constants, nnodes, nvpn)
+            if structured is not None:
+                block_curr, block_prev, block_h = structured
+            else:
+                jac_curr, jac_prev, jac_h = jax.jit(
+                    jax.vmap(jax.jacobian(c1_pair, argnums=(0, 1, 2)), in_axes=(0, 0, 0, None))
+                )(states_dict[1:nnodes], states_dict[0 : nnodes - 1], h_pairs, constants)
+                block_curr = jac_curr.to_array().reshape(nnodes - 1, -1)
+                block_prev = jac_prev.to_array().reshape(nnodes - 1, -1)
+                block_h = jac_h
 
             row_blocks_rest = node_indices[:, None] * ncons + jnp.arange(ncons)[None, :]
             col_blocks_curr = node_indices[:, None] * nvpn + jnp.arange(nvpn)[None, :]
@@ -732,9 +951,10 @@ class Hill2d(BaseActuator):
 
             rows_rest = jnp.repeat(row_blocks_rest, nvpn, axis=1).flatten()
             cols_curr = jnp.tile(col_blocks_curr, (1, ncons)).flatten()
-            data_curr = jac_curr.to_array().reshape(nnodes - 1, -1).flatten()
+            data_curr = block_curr.reshape(nnodes - 1, -1).flatten()
             cols_prev = jnp.tile(col_blocks_prev, (1, ncons)).flatten()
-            data_prev = jac_prev.to_array().reshape(nnodes - 1, -1).flatten()
+            data_prev = block_prev.reshape(nnodes - 1, -1).flatten()
+            jac_h = block_h
 
             rows_h = row_blocks_rest.flatten()
             cols_h = jnp.full(rows_h.shape, h_col, dtype=int)
@@ -762,15 +982,27 @@ class Hill2d(BaseActuator):
                 a_curr = s_curr.actuator_model[self.idx["a"]]
                 a_prev = s_prev.actuator_model[self.idx["a"]]
                 e_prev = s_prev.actuator_model[self.idx["e"]]
-                a_pred = self._activation_pred(a_prev, e_prev, h_i)
-                return a_curr - a_pred  # shape (n_actuators,)
+                e_curr = s_curr.actuator_model[self.idx["e"]]
+                return self._activation_residual(a_curr, e_curr, a_prev, e_prev, h_i)  # shape (n_actuators,)
 
-            c2_fun = jax.jit(
-                jax.vmap(jax.jacobian(c2, argnums=(0, 1, 2)), in_axes=(0, 0, 0, None))
-            )
-            jac_curr, jac_prev, jac_h2 = c2_fun(
-                states_dict[1:nnodes], states_dict[0 : nnodes - 1], h, constants
-            )
+            # Structured, for the same reason as the equilibrium block: `c2` is
+            # elementwise in muscle index, so autodiff would spend one reverse
+            # pass per muscle to produce a block that is three JVPs' worth of
+            # numbers. The autodiff path below stays as the reference the
+            # structured form is pinned against -- the test disables the
+            # structured method to get it (tests/test_muscle_jacobian_structure.py).
+            structured2 = self._structured_activation_blocks(states_dict, h, nnodes, nvpn)
+            if structured2 is not None:
+                block_curr2, block_prev2, jac_h2 = structured2
+            else:
+                c2_fun = jax.jit(
+                    jax.vmap(jax.jacobian(c2, argnums=(0, 1, 2)), in_axes=(0, 0, 0, None))
+                )
+                jac_curr, jac_prev, jac_h2 = c2_fun(
+                    states_dict[1:nnodes], states_dict[0 : nnodes - 1], h, constants
+                )
+                block_curr2 = jac_curr.to_array().reshape(nnodes - 1, -1)
+                block_prev2 = jac_prev.to_array().reshape(nnodes - 1, -1)
 
             ncons2 = self.n_actuators
             row_offset = nnodes * ncons
@@ -782,11 +1014,11 @@ class Hill2d(BaseActuator):
 
             rows_curr = jnp.repeat(row_blocks2, nvpn, axis=1).flatten()
             cols_curr = jnp.tile(col_blocks_curr, (1, ncons2)).flatten()
-            data_curr = jac_curr.to_array().reshape(nnodes - 1, -1).flatten()
+            data_curr = block_curr2.flatten()
 
             rows_prev = jnp.repeat(row_blocks2, nvpn, axis=1).flatten()
             cols_prev = jnp.tile(col_blocks_prev, (1, ncons2)).flatten()
-            data_prev = jac_prev.to_array().reshape(nnodes - 1, -1).flatten()
+            data_prev = block_prev2.flatten()
 
             rows_h2 = row_blocks2.flatten()
             cols_h2 = jnp.full(rows_h2.shape, h_col, dtype=int)
@@ -806,12 +1038,19 @@ class Hill2d(BaseActuator):
                     a_curr = s_curr.actuator_model[self.idx["a"]]
                     a_prev = s_prev.actuator_model[mirror_a]
                     e_prev = s_prev.actuator_model[mirror_e]
-                    a_pred = self._activation_pred(a_prev, e_prev, h_i)
-                    return a_curr - a_pred  # shape (n_actuators,)
+                    e_curr = s_curr.actuator_model[self.idx["e"]]
+                    return self._activation_residual(a_curr, e_curr, a_prev, e_prev, h_i)  # shape (n_actuators,)
 
-                jac_curr3, jac_prev3, jac_h3 = jax.jit(jax.jacobian(c3, argnums=(0, 1, 2)))(
-                    states_dict[0], states_dict[nnodes - 1], h_wrap, constants
-                )
+                structured3 = self._structured_wrap_blocks(
+                    states_dict, h_wrap, nnodes, nvpn, mirror)
+                if structured3 is not None:
+                    block_curr3, block_prev3, jac_h3 = structured3
+                else:
+                    jac_curr3, jac_prev3, jac_h3 = jax.jit(
+                        jax.jacobian(c3, argnums=(0, 1, 2))
+                    )(states_dict[0], states_dict[nnodes - 1], h_wrap, constants)
+                    block_curr3 = jac_curr3.to_array().reshape(-1)
+                    block_prev3 = jac_prev3.to_array().reshape(-1)
 
                 ncons3 = self.n_actuators
                 row_offset3 = row_offset + (nnodes - 1) * ncons2
@@ -822,11 +1061,11 @@ class Hill2d(BaseActuator):
 
                 rows_curr3 = jnp.repeat(row_block3, nvpn)
                 cols_curr3 = jnp.tile(col_block_curr3, ncons3)
-                data_curr3 = jac_curr3.to_array().flatten()
+                data_curr3 = block_curr3.flatten()
 
                 rows_prev3 = jnp.repeat(row_block3, nvpn)
                 cols_prev3 = jnp.tile(col_block_prev3, ncons3)
-                data_prev3 = jac_prev3.to_array().flatten()
+                data_prev3 = block_prev3.flatten()
 
                 rows_h3 = row_block3
                 cols_h3 = jnp.full(rows_h3.shape, h_col, dtype=int)

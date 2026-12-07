@@ -1,5 +1,9 @@
 
-from biosym.model.contact.base_geometry import BaseGeometry, register_penetration
+from biosym.model.contact.base_geometry import (
+    BaseGeometry,
+    penetration_against_plane,
+    register_penetration,
+)
 
 
 class ContactPoint(BaseGeometry):
@@ -24,10 +28,6 @@ class ContactPoint(BaseGeometry):
     def __init__(self, name, parent_body, pos=None, **kwargs):
         super().__init__(name, parent_body, pos=pos, **kwargs)
 
-    def build_kinematics(self, model):
-        self.pos_expr, self.vel_expr = self._point_kinematics(model)
-        self._lambdify_kinematics(model, self.pos_expr, self.vel_expr)
-
     def get_parameters(self):
         """A point has no shape parameters beyond its position."""
         return {}
@@ -35,8 +35,8 @@ class ContactPoint(BaseGeometry):
 
 # ----------------------------------------------------------------------
 # Penetration rules owned by ContactPoint, registered at import time.
-# A point is the radius-0 case of the sphere.
+# A point is the radius-0 case of the sphere (its "radius" entry is 0).
 # ----------------------------------------------------------------------
 @register_penetration("ContactPoint", "ContactHalfSpace")
 def _point_vs_plane(point, plane):
-    return point._penetration_against_plane(plane, radius=0.0)
+    return penetration_against_plane(point, plane)

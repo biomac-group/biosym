@@ -1,6 +1,7 @@
 """Test plotting functionality."""
 import time
 import unittest
+from types import SimpleNamespace
 
 import matplotlib
 
@@ -8,12 +9,13 @@ import matplotlib
 # during automated test runs (must be set before pyplot is imported anywhere).
 matplotlib.use("Agg")
 
+import matplotlib.pyplot as plt
 import numpy as np
 from tqdm import tqdm
 
 from biosym.forward import simulation as sim
 from biosym.model import model
-from biosym.visualization import stickfigure
+from biosym.results import stickfigure
 
 test_modellist = [
     "tests/models/pendulum.xml",
@@ -85,6 +87,56 @@ class TestPlotting(unittest.TestCase):
             print("Testing model: Done")
         print("========= Test Show Stick Neutral Done =========")
         print()
+
+    def test_contact_animation_updates_current_plot_objects(self) -> None:
+        """Update both single-contact and MultiContact artist containers."""
+
+        class ContactModel:
+            def __init__(self):
+                self.calls = []
+
+            def plot(self, states, model, mode, ax, **kwargs):
+                self.calls.append((states, mode, kwargs))
+
+        anim_joints = np.zeros((2, 1, 3))
+
+        for plot_objects in (([object()], [object()]), [([object()], [object()])]):
+            with self.subTest(plot_objects_type=type(plot_objects).__name__):
+                contact_model = ContactModel()
+                model_ = SimpleNamespace(gc_model=contact_model)
+                fig, ax = plt.subplots()
+                (joint_artist,) = ax.plot([0.0], [0.0])
+
+                update = stickfigure._create_update_func(
+                    anim_joints,
+                    None,
+                    None,
+                    [joint_artist],
+                    [],
+                    [],
+                    [],
+                    np.empty((0, 2), dtype=int),
+                    "2D",
+                    [0, 1],
+                    0.01,
+                    ax,
+                    model_,
+                    True,
+                    plot_objects,
+                    False,
+                    None,
+                    notebook=True,
+                )
+
+                update(1)
+
+                self.assertEqual(len(contact_model.calls), 1)
+                states, mode, kwargs = contact_model.calls[0]
+                self.assertFalse(states)
+                self.assertEqual(mode, "update")
+                self.assertEqual(kwargs["frame"], 1)
+                self.assertIs(kwargs["plot_objects"], plot_objects)
+                plt.close(fig)
 
 
 if __name__ == "__main__":
