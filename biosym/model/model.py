@@ -1949,7 +1949,7 @@ _MODEL_CACHE_VERSION = 3
 def load_model(
     model_file: str,
     force_rebuild: bool = False,
-    compile_eom: bool = True,
+    compile_eom: bool = False,
     fit_muscle_paths: bool | None = None,
 ) -> "BiosymModel":
     """Load a model from a file with caching support.
@@ -1961,7 +1961,7 @@ def load_model(
     force_rebuild : bool, optional
         If True, rebuild model even if cached version exists, by default False
     compile_eom : bool, optional
-        If True, compile symbolic equations of motion and JAX functions, by default True
+        If True, compile symbolic equations of motion and JAX functions, by default False
     fit_muscle_paths : bool or None, optional
         OSIM models only. ``None`` (default) fits the path of every muscle that
         needs one and has none yet, when the model is not in the cache yet (see
