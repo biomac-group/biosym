@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use biosym in academic work, please cite it as software."
+type: software
+title: "biosym: A Python toolbox for biomechanical movement simulation and optimal control"
+authors:
+  - given-names: "Markus"
+    family-names: "Gambietz"
+  - given-names: "Theodoros"
+    family-names: "Balougias"
+  - given-names: "Asghar"
+    family-names: "Mahmoudi"
+  - given-names: "Yipeng"
+    family-names: "Zhang"
+  - given-names: "Anne D."
+    family-names: "Koelewijn"
+version: "0.2.0"
+repository-code: "https://github.com/biomac-group/biosym"
+url: "https://github.com/biomac-group/biosym"
+keywords:
+  - biomechanics
+  - optimal-control
+  - simulation
+  - jax
+  - musculoskeletal
+  - sympy
