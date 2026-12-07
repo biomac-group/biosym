@@ -4,4 +4,10 @@ __all__ = [
     "dynamics",
     "periodicity",
     "speed",
+    "contact_share",
+    "com_height",
+    "bilateral_symmetry",
+    "hip_height",
+    "horizontal_spacing",
+    "no_slip",
 ]

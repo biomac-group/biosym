@@ -114,7 +114,8 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
-
+.*/
+~/
 # Translations
 *.mo
 *.pot
@@ -244,6 +245,7 @@ $RECYCLE.BIN/
 
 # debug folder
 plans
+scratch
 _debug
 notebooks/collocation_outputs.ipynb
 .github/copilot-instructions.md
@@ -264,3 +266,6 @@ dorschky_demo/result/
 dorschky_demo/scratch/
 dorschky_demo/notebooks/testing.ipynb
 dorschky_demo/**/fontlist-*.json
+# local only
+benchmarks/
+skills/

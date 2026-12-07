@@ -17,23 +17,31 @@ order anything -- `get_n_states()`, `bounds`, this class -- agrees on), so
 `constraints()` forwards to each constraint-bearing member (e.g. Hill2d/
 Millard2012's force-equilibrium + activation-dynamics constraints) with the
 same per-member slicing as `forward()`, and concatenates their results.
-`jacobian()` deliberately does NOT hand-derive its own sparse (rows, cols,
-data) structure the way Hill2d does (per-node blocks, predecessor-node
-columns, dur/h columns for periodic/backward-difference discretizations --
-see hill2d.py's `jacobian()`) -- reimplementing that generically for
-arbitrary member combinations would be a large, error-prone undertaking for
-comparatively little payoff at this actuator-constraint block's scale.
-Instead it computes a plain `jax.jacobian` of `MultiActuator`'s own
-`constraints()` and declares every structurally-possible entry present (a
-fully dense block per constraint row, matching the same trade dynamics.py's
-own nnodes==1 dynamics block already makes: `nnz = ncons_model * nvpn_opt`).
-This is deliberately not as sparse as Hill2d's own hand-derived Jacobian
-would be for a single-actuator-type model, in exchange for correctness by
-construction and much less code -- `get_nnz()` is overridden to match.
+`jacobian()` fans out to each constraint-bearing member's own sparse Jacobian
+(Hill2d's per-node blocks, predecessor-node columns and dur/h columns) on that
+member's slice of the states, then moves the member's actuator-state columns to
+their place in the combined per-node vector (q, qd, gc_model, then all members'
+actuator states). A fully dense block built by autodiff of `constraints()` is kept
+as `_jacobian_dense_reference` / `_nnz_dense_reference`: it is the reference the
+sparse assembly is tested against, and far too large for a 3D muscle model (about
+165 million entries for 50 nodes and 93 muscles).
 """
 
 import jax
+from types import SimpleNamespace
+
 import jax.numpy as jnp
+
+
+class _WidthProxy:
+    """The model, except that ``opt_states.size()`` is a given per-node width."""
+
+    def __init__(self, model, width):
+        self._model = model
+        self.opt_states = SimpleNamespace(size=lambda: width)
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
 
 
 class MultiActuator:
@@ -41,6 +49,40 @@ class MultiActuator:
         if not models:
             raise ValueError("MultiActuator requires at least one actuator model.")
         self.models = list(models)
+        # Each member needs to know where its states start in the combined block:
+        # Hill-type members map their local state indices to the global left/right
+        # pairing through it (Hill2d._periodic_actuator_mirror).
+        start = 0
+        for m in self.models:
+            m._state_start = start
+            start += m.get_n_states()
+
+    @property
+    def state_vector(self):
+        """Names of the combined actuator states, in member order."""
+        names = []
+        for m in self.models:
+            names += list(m.state_vector)
+        return names
+
+    def _periodic_actuator_mirror(self, model, settings):
+        """
+        Index permutation of the combined actuator states onto their periodic-wrap
+        partners (see Hill2d._periodic_actuator_mirror), or None without a
+        periodicity constraint. With ``symmetry`` the left/right pairing of the main
+        periodicity constraint is used, across all members; otherwise the identity.
+        """
+        for c in settings.get("constraints", []) or []:
+            if c.get("name") == "periodicity":
+                n_states = self.get_n_states()
+                if (c.get("args") or {}).get("symmetry", False):
+                    from biosym.constraints.periodicity import get_symmetry_indices
+
+                    full = get_symmetry_indices(model)
+                    offset = model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+                    return jnp.array([full[offset + i] - offset for i in range(n_states)])
+                return jnp.arange(n_states)
+        return None
 
     # --- counts (sums over members) ---
     def get_n_actuators(self):
@@ -56,9 +98,21 @@ class MultiActuator:
         return sum(m.get_n_constraints(*args, **kwargs) for m in self.models)
 
     def get_nnz(self, model, settings):
-        """Overrides the naive "sum of member get_nnz()" (each member's own
-        *sparse* nnz count) -- jacobian() below declares a fully dense block
-        instead (see module docstring), so this must match that exactly:
+        """Sum of the members' own sparse entry counts, each evaluated at the member's
+        per-node width (q, qd, gc_model and only its own actuator states): that is
+        the width of the Jacobian `jacobian()` asks the member for, before moving its
+        columns into the combined layout. Equal to the length of `jacobian()`'s data,
+        as cyipopt requires."""
+        total = 0
+        base = model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+        for m, _, n_states, _, _ in self._member_slices():
+            if m.get_n_constraints(model, settings) == 0:
+                continue
+            total += m.get_nnz(_WidthProxy(model, base + n_states), settings)
+        return total
+
+    def _nnz_dense_reference(self, model, settings):
+        """Entry count of `_jacobian_dense_reference` (fully dense):
         cyipopt requires jacobian()'s returned data length to equal get_nnz()
         exactly, not merely bound it (same contract Hill2d's own get_nnz()
         documents)."""
@@ -66,11 +120,14 @@ class MultiActuator:
         if n_constraints == 0:
             return 0
         nnodes = settings.get("nnodes")
+        # A periodic problem carries nnodes + 1 node blocks (nnodes_dur, the last one
+        # being the wrap node), and the constraint depends on all of them.
+        n_blocks = settings.get("nnodes_dur", nnodes)
         nvpn = model.opt_states.size()
         # +1 dur column only when nnodes > 1 (no time dimension/dur variable
         # exists for a single-node problem -- must match jacobian()'s own
         # nnodes==1 branch, which never adds one either).
-        return n_constraints * (nnodes * nvpn + (1 if nnodes > 1 else 0))
+        return n_constraints * (n_blocks * nvpn + (1 if nnodes > 1 else 0))
 
     # --- joints driven: union across members ---
     def get_actuated_joints(self):
@@ -173,8 +230,50 @@ class MultiActuator:
             pieces.append(m.constraints((member_states_list, globals_dict), member_constants, model, settings))
         return jnp.concatenate(pieces) if pieces else jnp.zeros((0,))
 
-    # --- jacobian: autodiff on constraints() itself, declared fully dense ---
+    # --- jacobian: members' sparse Jacobians, columns moved into the combined layout ---
     def jacobian(self, states, constants, model, settings):
+        """Sparse (rows, cols, data) of the combined actuator constraints.
+
+        Each constraint-bearing member computes its own Jacobian on a view of the
+        states whose actuator block holds only that member's states, so the member
+        sees exactly the layout it was written for. Its entries are then relocated:
+        rows by the constraint rows of the members before it, columns from the
+        member's per-node layout to the combined one (the q, qd and gc_model columns
+        stay, actuator columns shift by the member's start), and the duration column
+        to the combined position.
+        """
+        states_list, globals_dict = states
+        nnodes = settings.get("nnodes")
+        nnodes_dur = settings.get("nnodes_dur", nnodes)
+        base = model.coordinates.n + model.speeds.n + model.contact_model.get_n_states()
+        nvpn = model.opt_states.size()
+        rows, cols, data = [], [], []
+        row_offset = 0
+        for m, s_start, n_states, c_start, n_consts in self._member_slices():
+            n_con = m.get_n_constraints(model, settings)
+            if n_con == 0:
+                continue
+            member_states = states_list.replace(
+                actuator_model=states_list.actuator_model[..., s_start : s_start + n_states]
+            )
+            member_constants = constants.replace(
+                actuator_model=constants.actuator_model[..., c_start : c_start + n_consts]
+            )
+            r, c, d = m.jacobian((member_states, globals_dict), member_constants, model, settings)
+            width = base + n_states                       # the member's own per-node width
+            is_dur = c == nnodes_dur * width
+            node, local = c // width, c % width
+            moved = node * nvpn + jnp.where(local < base, local, local + s_start)
+            cols.append(jnp.where(is_dur, nnodes_dur * nvpn, moved))
+            rows.append(r + row_offset)
+            data.append(d)
+            row_offset += n_con
+        if not rows:
+            return jnp.zeros((0,), dtype=int), jnp.zeros((0,), dtype=int), jnp.zeros((0,))
+        return jnp.concatenate(rows), jnp.concatenate(cols), jnp.concatenate(data)
+
+    # --- reference: autodiff on constraints() itself, declared fully dense ---
+    def _jacobian_dense_reference(self, states, constants, model, settings):
         """Computes `jax.jacobian` of this class's own `constraints()`
         directly, rather than hand-deriving a sparse (rows, cols, data)
         structure the way Hill2d does -- see the module docstring for why.
@@ -224,7 +323,8 @@ class MultiActuator:
             axis=-1,
         )
         n_constraints = dense.shape[0]
-        dense = dense.reshape(n_constraints, nnodes * nvpn)
+        n_blocks = dense.shape[1]                      # nnodes, or nnodes + 1 when periodic
+        dense = dense.reshape(n_constraints, n_blocks * nvpn)
 
         if jac_globals is not None:
             # dur column: fixed index nnodes_dur * nvpn, same convention as
@@ -233,9 +333,9 @@ class MultiActuator:
             dur_col = nnodes_dur * nvpn
             dur_grad = jac_globals.dur.reshape(n_constraints, 1)
             dense = jnp.concatenate([dense, dur_grad], axis=-1)
-            col_idx = jnp.concatenate([jnp.arange(nnodes * nvpn), jnp.array([dur_col])])
+            col_idx = jnp.concatenate([jnp.arange(n_blocks * nvpn), jnp.array([dur_col])])
         else:
-            col_idx = jnp.arange(nnodes * nvpn)
+            col_idx = jnp.arange(n_blocks * nvpn)
 
         total_cols = col_idx.shape[0]
         rows = jnp.repeat(jnp.arange(n_constraints), total_cols)

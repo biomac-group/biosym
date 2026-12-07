@@ -1,0 +1,44 @@
+collocation:
+  name: sprint_start
+  description: 'From the set position (node 0 pinned) to any state of a running stride
+    as fast as possible: the duration is free and is the objective, plus a small effort.
+    The objective that pulls the end onto the stride and the pinning of node 0 are
+    added in Python.'
+  settings:
+    model: /Users/markusgambietz/PhD/01_Python_Projects/biosym/examples/_results/sprint_start_files/sipp_runmad_wrist.yaml
+    nnodes: 100
+    discretization:
+      type: euler
+      args:
+        weight: 10
+        coordinate: pelvis_tx
+    output:
+      file: /Users/markusgambietz/PhD/01_Python_Projects/biosym/examples/_results/sprint_start_solution.pkl
+    tol: 0.001
+    acceptable_tol: 0.001
+    acceptable_dual_inf_tol: 0.001
+    dual_inf_tol: 0.001
+    constr_viol_tol: 0.0001
+    max_iter: 10000
+  objectives:
+  - name: effort_term
+    weight: 0.03
+    args:
+      select: muscles
+  - name: effort_term
+    weight: 0.03
+    args:
+      select: torques
+  constraints:
+  - name: dynamics
+  initial_guess:
+    type: from_file
+    file: /Users/markusgambietz/PhD/01_Python_Projects/biosym/examples/_results/sprint_static_solution.pkl
+  bounds:
+    dur:
+    - 0.1
+    - 1.5
+    speed:
+    - 0
+    - 15
+    from_model: true

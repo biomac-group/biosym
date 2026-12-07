@@ -1,0 +1,74 @@
+collocation:
+  name: running_3d
+  description: 'Half cycle of running at a prescribed speed. Objective: log cost of
+    transport of a smooth metabolic model, the learned state prior, an arm effort
+    and the heel-strike variance penalty. The last node is the mirror image of the
+    first, so one half cycle describes the whole stride.
+
+    '
+  settings:
+    model: docs/_models/sipp_runmad/sipp_runmad.yaml
+    nnodes: 50
+    discretization:
+      type: euler
+      args:
+        weight: 10
+    output:
+      file: /Users/markusgambietz/PhD/01_Python_Projects/biosym/examples/_results/sprint_running_solution.pkl
+    tol: 1e-3
+    acceptable_tol: 1e-3
+    acceptable_dual_inf_tol: 1e-3
+    dual_inf_tol: 1e-3
+    constr_viol_tol: 1e-4
+    max_iter: 10000
+  objectives:
+  - name: cot_term
+    weight: 1
+  - name: state_prior_term
+    weight: 1
+  - name: effort_term
+    weight: 1
+    args:
+      select: torques
+      speedweighting: true
+  - name: heelstrike_variance_term
+    weight: 100
+  constraints:
+  - name: dynamics
+  - name: periodicity
+    args:
+      symmetry: true
+      mirror_negate:
+      - pelvis_rotation
+      - pelvis_obliquity
+      - pelvis_tz
+      - lumbar_bending
+      - lumbar_rotation
+      exclude:
+      - 3
+  initial_guess:
+    type: from_file
+    file: /Users/markusgambietz/PhD/01_Python_Projects/biosym/examples/_results/running_3d_solution.pkl
+  bounds:
+    start_at_origin: true
+    dur:
+    - 0.15
+    - 0.4
+    speed: 5.6
+    coordinate_ranges_unit: deg
+    coordinate_ranges:
+      arm_flex_*:
+      - -40
+      - 40
+      arm_add_*:
+      - -40
+      - 40
+      arm_rot_*:
+      - -40
+      - 40
+      elbow_flex_*:
+      - 0
+      - 150
+      pro_sup_*:
+      - 0
+      - 150

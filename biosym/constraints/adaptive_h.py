@@ -10,7 +10,7 @@ from biosym.constraints.base_constraint import BaseConstraint
 # any constraint needs to be named Constraint, otherwise it will not be found by the OCP class
 class Constraint(BaseConstraint):
     """
-    Base class for adaptive step size constraints in the biosym package.
+    Adaptive step size: every node interval has its own step size ``h``, and the steps add up to the duration ``dur``.
     """
 
     def __init__(self, model, settings, args):

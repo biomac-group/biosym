@@ -1,0 +1,32 @@
+/* Landing page of the biosym docs; colours come from pydata-sphinx-theme variables. */
+.bs-hero { text-align: center; margin: 0 0 1.5rem; }
+section#biosym > h1 { text-align: center; font-size: 3rem; }
+.bs-hero p { font-size: 1.3rem; color: var(--pst-color-text-muted); margin: 0; }
+.bs-video { width: 100%; border-radius: 14px; background: #000; display: block;
+  box-shadow: 0 6px 28px rgba(0,0,0,.35); margin: 1rem 0 2rem; aspect-ratio: 16 / 9; }
+.bs-yaml { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1.5rem; margin: 1rem 0 2rem; align-items: start; }
+.bs-ypanel { margin: 0; padding: 1rem 1rem 1rem 3rem; border-radius: 10px; background: #161b22; color: #e6edf3;
+  border: 1px solid var(--pst-color-border); overflow-x: auto; }
+.bs-ypanel code { display: block; font-family: var(--pst-font-family-monospace); font-size: .78rem; line-height: 1.6;
+  background: none; color: inherit; padding: 0; border: none; white-space: normal; width: max-content; min-width: 100%; }
+.bs-l { display: block; position: relative; white-space: pre; padding-left: .6rem; border-left: 3px solid var(--c); }
+.bs-n { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  width: 1.5rem; height: 1.5rem; flex: none; border-radius: 50%; background: var(--c); color: #fff;
+  font: 700 .8rem/1 var(--pst-font-family-base); box-shadow: 0 0 0 2px #161b22; }
+.bs-l > .bs-n { position: absolute; left: -2.3rem; top: .1rem; }
+.bs-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
+.bs-legend li { display: flex; gap: .7rem; align-items: flex-start; font-size: .9rem; line-height: 1.45; }
+.bs-legend li > .bs-n { margin-top: .05rem; }
+.bs-legend code { font-size: .8rem; }
+.bs-b1 { --c: #2f6fdb; }
+.bs-b2 { --c: #7c4dcc; }
+.bs-b3 { --c: #0b8aa6; }
+.bs-b4 { --c: #1f8f4e; }
+.bs-b5 { --c: #b86e00; }
+.bs-b6 { --c: #c2398a; }
+.bs-b7 { --c: #d1432f; }
+.bs-b8 { --c: #6b7a8c; }
+@media (max-width: 720px) {
+  .bs-yaml { grid-template-columns: 1fr; }
+  .bs-ypanel { font-size: .7rem; }
+  }

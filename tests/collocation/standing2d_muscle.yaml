@@ -1,0 +1,25 @@
+collocation:
+  name: standing2d_muscle
+  description: Muscle-driven standing solution used to initialize walking
+  settings:
+    compile_eom: true   # symbolic (Kane) equations of motion; the library default is RNEA (false)
+    model: tests/models/gait2d/gait2d.yaml
+    nnodes: 1
+    discretization:
+      type: euler
+    output:
+      file: "~/.biosym/standing2d_muscle.pkl"
+    tol: 1e-6
+
+  objectives:
+    - name: effort_term
+      weight: 1
+      args:
+        exponent: 2
+
+  constraints:
+    - name: dynamics
+
+  bounds:
+    from_model: true
+    start_at_origin: true

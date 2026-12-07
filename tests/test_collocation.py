@@ -30,10 +30,12 @@ import biosym
 from biosym.ocp import collocation
 from biosym.ocp.utils import *
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import argparse
 import pytest
+import yaml
 
 def derivativetest(problem, x, eps=1e-5):
     """Test the derivative of the objective function.
@@ -140,15 +142,36 @@ def derivativetest(problem, x, eps=1e-5):
 
 
 @pytest.fixture
-def standing_problem():
+def standing_problem(tmp_path):
     """Fixture to create a standing problem for testing."""
-    return collocation.Collocation("tests/collocation/standing2d.yaml", force_rebuild=True)
+    problem = collocation.Collocation("tests/collocation/standing2d.yaml", force_rebuild=True)
+    problem.settings["settings"]["output"]["file"] = str(tmp_path / "standing2d.pkl")
+    return problem
+
+
+@pytest.fixture(scope="module")
+def walking_config(tmp_path_factory):
+    """Generate a compatible standing guess before any walking test runs."""
+    output_dir = tmp_path_factory.mktemp("collocation")
+    guess_file = output_dir / "standing2d_muscle.pkl"
+    standing = collocation.Collocation("tests/collocation/standing2d_muscle.yaml", force_rebuild=True)
+    standing.settings["settings"]["output"]["file"] = str(guess_file)
+    solution = standing.solve(visualize=False)
+    assert solution.info["status"] in [0, 1], "Muscle-driven standing solve did not converge"
+
+    with open("tests/collocation/walking2d.yaml") as file:
+        config = yaml.safe_load(file)
+    config["collocation"]["initial_guess"]["file"] = str(guess_file)
+    config["collocation"]["settings"]["output"]["file"] = str(output_dir / "walking2d.pkl")
+    config_file = output_dir / "walking2d.yaml"
+    config_file.write_text(yaml.safe_dump(config))
+    return config_file
 
 
 @pytest.fixture
-def walking_problem():
+def walking_problem(walking_config):
     """Fixture to create a walking problem for testing."""
-    return collocation.Collocation("tests/collocation/walking2d.yaml", force_rebuild=True)
+    return collocation.Collocation(str(walking_config), force_rebuild=True)
 
 
 def test_standing_problem_solve(standing_problem):
@@ -314,39 +337,69 @@ def test_muscle_constraint_structure(walking_problem):
 
 
 def test_constraint_jacobian_speed(walking_problem):
-    """Benchmark constraint and Jacobian evaluation throughput.
+    """Benchmark the four functions IPOPT actually calls, per call.
 
-    Reports per-call wall time (ms) after a JIT warm-up pass.
-    Intended to catch performance regressions — e.g. re-introducing
+    Reports first-call wall time (compilation, when the XLA cache misses) and
+    steady-state wall time separately, for constraints, Jacobian, objective and
+    gradient. Intended to catch performance regressions — e.g. re-introducing
     dead constraints or extra JIT traces.
+
+    Every timed call is wrapped in `jax.block_until_ready`. Without it this
+    measures JAX's *dispatch* of the computation, not the computation: JAX runs
+    asynchronously, so an unblocked loop returns as soon as the work is queued
+    and whatever it does report is a mix of dispatch cost and earlier queued
+    work draining. That is not a small correction. The unblocked version of this
+    test reported 241 ms/call for `confun` and 4.9 ms/call for the Jacobian that
+    differentiates it — a Jacobian 50x cheaper than its own primal, which cannot
+    happen — and both figures were irreconcilable with IPOPT's own
+    "total CPU secs in NLP function evaluations" for the same solve.
     """
     import timeit
 
     problem = walking_problem
     states = problem.initial_guess_states
     globals_ = problem.initial_guess_globals
-    confun = problem.constraints.confun
-    jacfun = problem.constraints.jacobian
+
+    functions = [
+        ("constraints.confun", lambda: problem.constraints.confun(states, globals_)),
+        ("constraints.jacobian", lambda: problem.constraints.jacobian(states, globals_)),
+        # What IPOPT is handed, as opposed to the full COO triple above: the
+        # sparsity-pruned data vector (see CyIpoptProblem.jacobianstructure).
+        ("problem._compiled_jacobian", lambda: problem.problem._compiled_jacobian(states, globals_)),
+        ("objective.objfun", lambda: problem.objective.objfun(states, globals_)),
+        ("objective.gradfun", lambda: problem.objective.gradfun(states, globals_)),
+    ]
 
     n_repeats = 20
+    timings = {}
 
-    # --- warm-up (forces JAX JIT compilation) ---
-    confun(states, globals_)
-    jacfun(states, globals_)
+    for name, call in functions:
+        # --- first call: tracing + compilation (or an XLA cache hit) ---
+        t_first = time.time()
+        jax.block_until_ready(call())
+        ms_first = (time.time() - t_first) * 1e3
 
-    # --- benchmark constraints ---
-    t_con = timeit.timeit(lambda: confun(states, globals_), number=n_repeats)
-    ms_con = t_con / n_repeats * 1e3
-    print(f"\n[speed] constraints(): {ms_con:.2f} ms/call  ({n_repeats} repeats)")
+        # --- steady state ---
+        blocking = lambda: jax.block_until_ready(call())
+        blocking()  # extra warm-up
+        ms_call = timeit.timeit(blocking, number=n_repeats) / n_repeats * 1e3
+        timings[name] = ms_call
+        print(f"\n[speed] {name:<28s} first={ms_first:9.1f} ms   "
+              f"steady={ms_call:8.3f} ms/call  ({n_repeats} repeats)")
 
-    # --- benchmark jacobian ---
-    t_jac = timeit.timeit(lambda: jacfun(states, globals_), number=n_repeats)
-    ms_jac = t_jac / n_repeats * 1e3
-    print(f"[speed] jacobian():     {ms_jac:.2f} ms/call  ({n_repeats} repeats)")
+    # Sanity: everything IPOPT calls should fit a reasonable per-call budget.
+    for name, ms_call in timings.items():
+        assert ms_call < 500, f"{name} too slow: {ms_call:.1f} ms/call (limit 500 ms)"
 
-    # Sanity: both should complete within a reasonable per-call budget
-    assert ms_con < 500, f"constraints() too slow: {ms_con:.1f} ms/call (limit 500 ms)"
-    assert ms_jac < 500, f"jacobian() too slow: {ms_jac:.1f} ms/call (limit 500 ms)"
+    # A Jacobian costs more than the function it differentiates — reverse-mode
+    # AD cannot be cheaper than its own forward pass. This asserts the property
+    # whose violation exposed the unblocked timings above.
+    assert timings["constraints.jacobian"] > timings["constraints.confun"], (
+        f"jacobian ({timings['constraints.jacobian']:.3f} ms) came out cheaper than "
+        f"confun ({timings['constraints.confun']:.3f} ms), which is not physically "
+        "possible for reverse-mode AD over the same graph — the timings are not "
+        "measuring what they claim to (missing block_until_ready?)"
+    )
 
 
 @pytest.mark.skip(reason="For debugging purposes only")

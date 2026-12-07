@@ -112,8 +112,180 @@ def coordinate_list(joint) -> list:
 
     return []
 
+def toolbox_spline_polynomial(function, degree: int = 4):
+    """Polynomial of the BioMAC-Sim-Toolbox for an OpenSim spline, as ascending coefficients.
+
+    The toolbox (``Gait3d.osimfunction2coefs``) replaces a ``SimmSpline`` by ``polyfit(knots, scale * values, 4)``:
+    an unanchored least-squares fit through the knot points only. A ``MultiplierFunction`` supplies ``scale``.
+
+    Parameters
+    ----------
+    function : opensim.Function
+        The function of a ``TransformAxis``.
+    degree : int
+        Polynomial degree, 4 in the toolbox.
+
+    Returns
+    -------
+        Ascending coefficients, or ``None`` if ``function`` is not a (scaled) ``SimmSpline``.
+    """
+    import opensim as osim
+
+    scale = 1.0
+    multiplier = osim.MultiplierFunction.safeDownCast(function)
+    if multiplier is not None:
+        scale = float(multiplier.getScale())
+        function = multiplier.getFunction()
+    spline = osim.SimmSpline.safeDownCast(function)
+    if spline is None:
+        return None
+    n = spline.getSize()
+    x = np.array([spline.getX(i) for i in range(n)])
+    y = np.array([spline.getY(i) for i in range(n)])
+    return np.polyfit(x, scale * y, degree)[::-1]
+
+
+def fit_polynomial(evaluate, lo: float, hi: float, anchor: float = 0.0,
+                   max_degree: int = 7, samples: int = 400, tol: float = 1e-9):
+    """Polynomial for `evaluate` on [lo, hi], as ascending coefficients.
+
+    Returns `(coefficients, max_error)` where
+    `value(x) = sum(coefficients[k] * x**k)`.
+
+    Used to express an OpenSim `TransformAxis` function -- in practice a
+    `SimmSpline` describing tibiofemoral rolling/gliding or patellar tracking --
+    in the only form biosym's joints can carry. A first-order fit is the tangent
+    at a point and is wrong by 2.9 cm across Rajagopal2016's knee range; a
+    degree-5 fit brings that to microns, so the reduction stops being a modelling
+    compromise and becomes a numerical detail.
+
+    **Anchored.** The fit is built in `u = x - anchor` with no constant term, so
+    `p(anchor) == evaluate(anchor)` exactly, whatever the degree. `anchor` is the
+    coordinate's default value -- the model's own reference pose, and the one
+    configuration people check first. A plain least-squares fit spreads its error
+    evenly and gives up that exactness for no gain; anchoring costs one basis
+    function and keeps the reference pose exact while staying accurate across the
+    whole range.
+
+    The lowest degree meeting `tol` wins, so a `LinearFunction` stays exactly
+    linear rather than being dressed in spurious coefficients. Error is measured
+    on the returned coefficients, after the change of basis, so an
+    ill-conditioned conversion cannot pass off a fit that no longer reproduces
+    the data.
+    """
+    x = np.linspace(float(lo), float(hi), samples)
+    y = np.array([float(evaluate(float(v))) for v in x])
+
+    anchor = float(anchor)
+    y_anchor = float(evaluate(anchor))
+    if np.ptp(y) < tol:  # constant: a locked coordinate, or an unused axis
+        return np.array([y_anchor]), 0.0
+
+    u = x - anchor
+    best = None
+    for degree in range(1, max_degree + 1):
+        # Basis u^1..u^degree only: the constant is pinned to y_anchor.
+        basis = np.stack([u ** k for k in range(1, degree + 1)], axis=1)
+        gains, *_ = np.linalg.lstsq(basis, y - y_anchor, rcond=None)
+
+        polynomial = np.polynomial.Polynomial([y_anchor])
+        shifted = np.polynomial.Polynomial([-anchor, 1.0])
+        for k, gain in enumerate(gains, start=1):
+            polynomial = polynomial + gain * shifted ** k
+        coefficients = polynomial.coef
+
+        error = float(np.abs(np.polynomial.polynomial.polyval(x, coefficients) - y).max())
+        if best is None or error < best[1]:
+            best = (coefficients, error)
+        if error <= tol:
+            return coefficients, error
+    return best
+
+
+def axis_function_affine(func, x0: float) -> tuple[float, float]:
+    """First-order model `f(x) ~= scale * x + offset` of a TransformAxis function.
+
+    A `LinearFunction` is reproduced exactly. Everything else (in practice
+    `SimmSpline`, used for the tibiofemoral rolling/gliding of a walker knee and
+    for the whole patellofemoral joint) is linearised about `x0`, which callers
+    pass as the coordinate's default value -- the pose the model is built around.
+
+    The constant term is the part that matters most: Rajagopal2016's patella sits
+    5.4 cm from its joint frame at beta = 0, so dropping these axes entirely (the
+    previous behaviour) misplaces the body even at the zero pose, where a
+    linearisation error is exactly zero.
+    """
+    x = osim.Vector(1, float(x0))
+    value = float(func.calcValue(x))
+    components = osim.StdVectorInt()
+    components.append(0)
+    slope = float(func.calcDerivative(components, x))
+    return slope, value - slope * float(x0)
+
+
+# Returns per-axis kinematic info for CustomJoint/UniversalJoint: a list of 6
+# (CustomJoint) or 2 (UniversalJoint) dicts with axis vector, driving
+# coordinate name (or None if fixed/constant), the OpenSim function class name
+# used to relate the coordinate to that axis's transform value, and the affine
+# coefficients ("scale"/"offset") of that function -- see axis_function_affine.
+def spatial_transform_axes(joint, coordinate_defaults: dict | None = None) -> list[dict]:
+    class_name = joint.getConcreteClassName()
+    # A TransformAxis may be driven by a coordinate owned by a *different* joint
+    # (patellofemoral_r is driven by walker_knee_r's knee_angle_r_beta), so the
+    # defaults have to come from the model, not from this joint's coordinate set.
+    defaults = coordinate_defaults or {}
+
+    if class_name == "CustomJoint":
+        cj = osim.CustomJoint.safeDownCast(joint)
+        st = cj.getSpatialTransform()
+        axes = []
+        for i in range(6):
+            ta = st.getTransformAxis(i)
+            axis_vec = vec3_to_list(ta.getAxis())
+            coord_names_prop = ta.getCoordinateNames()
+            coord_names = [coord_names_prop.getValue(k) for k in range(coord_names_prop.size())]
+            func = ta.getFunction()
+            coord = coord_names[0] if len(coord_names) == 1 else None
+            # Computed for coordinate-less axes too: a `Constant` axis carries a
+            # fixed offset that is part of the joint's geometry, and the caller
+            # folds it into the joint offset rather than dropping it.
+            try:
+                scale, offset = axis_function_affine(func, defaults.get(coord, 0.0))
+            except Exception:
+                scale, offset = (1.0, 0.0)
+            axes.append({
+                "role": "rotation" if i < 3 else "translation",
+                "axis": axis_vec,
+                "coord": coord,
+                "function": func.getConcreteClassName(),
+                "scale": scale,
+                "offset": offset,
+            })
+        return axes
+
+    if class_name == "UniversalJoint":
+        # OpenSim UniversalJoint: rotation 1 about the joint frame's X axis,
+        # followed by rotation 2 about the (rotated) Y axis. Fixed, not
+        # configurable via the API.
+        coords = coordinate_list(joint)
+        fixed_axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        return [
+            {
+                "role": "rotation",
+                "axis": fixed_axes[i],
+                "coord": coords[i].getName() if i < len(coords) else None,
+                "function": "LinearFunction",
+                "scale": 1.0,
+                "offset": 0.0,
+            }
+            for i in range(2)
+        ]
+
+    return []
+
+
 # Determines if a coordinate is translational or rotational based on its motion type, defaults to "rotational" if unknown
-def coordinate_motion_type(coord) -> str: 
+def coordinate_motion_type(coord) -> str:
     if not hasattr(coord, "getMotionType"):
         return "rotational"
 

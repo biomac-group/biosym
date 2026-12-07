@@ -10,13 +10,13 @@ from biosym.objectives.base_objective import BaseObjective
 
 class Objective(BaseObjective):
     """
-    Abstract base class for objectives in the biosym package.
-    All objectives should inherit from this class and implement the required methods.
+    Smoothness of the movement: the mean squared jerk, the difference of the joint accelerations between nodes.
     """
 
     def __init__(self, model, settings):
         """
-        Initialize the BaseObjective class with a model and settings.
+        Set up the term from the model and the settings.
+
         :param model: biosym model object representing the system to be controlled.
         :param settings: Dictionary containing settings for the objective function.
         """

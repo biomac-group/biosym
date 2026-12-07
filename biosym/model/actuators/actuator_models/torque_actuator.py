@@ -10,6 +10,7 @@ class TorqueActuator(BaseActuator):
     equivalent joint torques on the joints connecting bodyA and bodyB.
 
     Resolution (done once, at construction, from the flattened joints):
+
       - Find the joint chain from bodyB up to bodyA (bodyA must be an ancestor
         of bodyB in the body tree).
       - Every joint on that chain must be a hinge (else raise).
@@ -17,15 +18,18 @@ class TorqueActuator(BaseActuator):
         -M on parent, feeding -M gives +M on the parent side and -M on the child
         side; along a chain the intermediate bodies' contributions cancel, leaving
         net +M on bodyA and -M on bodyB -- matching the TorqueActuator's intent.
+
     Raises if the two bodies are not connected, if bodyA is not an ancestor of
     bodyB, or if any connecting joint is not a hinge.
 
     forward() returns a joint-sized torque array: -M placed at each
     connecting joint, summed across actuators, zero elsewhere.
 
-    Receives parsed actuator dicts like:
+    Receives parsed actuator dicts like::
+
         {"name": str, "bodyA": str, "bodyB": str, "axis": [x,y,z],
          "torque_is_global": bool, "min": float, "max": float}
+
     plus the flattened joints list (for chain resolution).
     """
 
@@ -34,6 +38,7 @@ class TorqueActuator(BaseActuator):
         self.actuators = {a["name"]: a for a in actuator_dicts}
         self.n_actuators = len(self.actuators)
         self._defs = list(actuator_dicts)  # ordered, matches actuator_model order
+        self.optimal_force = jnp.array([float(a.get("optimal_force", 1.0)) for a in actuator_dicts])
         self._joints = list(joints)
         self.states = [f"torque_{name}" for name in self.actuators.keys()]
         self.state_vector = self.states
@@ -136,15 +141,18 @@ class TorqueActuator(BaseActuator):
 
         states_prev/h: unused, see CoordinateActuator.forward.
         """
-        joint_names = [j["name"] for j in model.dicts["joints"]]
+        # Index in the coordinate (DOF) vector; chain joints without a coordinate (welded, locked or driven) carry no torque.
+        joint_names = [str(c).removeprefix("q_") for c in model.coordinates.names]
         n_dof = model.coordinates.n
-        commanded = states.actuator_model  # one magnitude per actuator, _defs order
+        commanded = states.actuator_model * self.optimal_force  # one value per actuator, in _defs order
 
         if commanded.ndim == 1:
             out = jnp.zeros(n_dof)
             for a_idx, chain in enumerate(self._chains):
                 M = commanded[a_idx]
                 for jname in chain:
+                    if jname not in joint_names:
+                        continue
                     j = joint_names.index(jname)
                     out = out.at[j].add(-M)   # -M: reverse of default joint law
             return out
@@ -154,6 +162,8 @@ class TorqueActuator(BaseActuator):
             for a_idx, chain in enumerate(self._chains):
                 M = commanded[:, a_idx]
                 for jname in chain:
+                    if jname not in joint_names:
+                        continue
                     j = joint_names.index(jname)
                     out = out.at[:, j].add(-M)
             return out

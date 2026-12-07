@@ -16,20 +16,32 @@
   2026-07-07). They are physical values (N/m^2 plane-strain modulus etc.),
   not body-weight scaled - see contact_huntcrossley.py's docstring.
 
-  Not carried over from that model: contact sphere radius (their model uses
-  6 spheres/foot with radii ~0.03 m; this 2D law is a point contact with no
-  radius term) and the exact 3D sphere locations - this file keeps the
-  existing 2D heel/toe point positions from gait2d_ground_contact.xml.
+  The sphere radius IS now carried over: 0.032 m, Falisse's value. It used to be
+  dropped, on the reasoning that "this 2D law is a point contact with no radius
+  term" - but the radius is not optional under Hunt-Crossley. Its Hertz
+  coefficient is C = 0.4714 * E* * sqrt(R), so a radius-0 point produces exactly
+  zero force, and biosym now refuses one rather than ignoring it.
+
+  Consequence, recorded because it changes results: `stiffness` is consumed as
+  the plane-strain modulus E* it always claimed to be. Previously biosym used
+  the number directly as the coefficient of x^1.5, making this contact 11.9x
+  stiffer than Falisse's (1.0e6 against the correct 8.43e4 N/m^1.5). Solutions
+  computed before this fix used the stiffer contact. To keep the old effective
+  coefficient instead of adopting Falisse's, invert: E* = C / (0.4714*sqrt(R)).
+
+  Still not carried over: the exact 3D sphere locations (their model uses 6
+  spheres/foot) - this file keeps the existing 2D heel/toe positions from
+  gait2d_ground_contact.xml.
 -->
 <ground_contact_model force_law="huntcrossley">
   <default>
     <contact_point name="default" body="default" pos="0 0 0"
-      stiffness="1e6" dissipation="2.0"
+      stiffness="1e6" dissipation="2.0" radius="0.032"
       static_friction="0.8" dynamic_friction="0.8" viscous_friction="0.5"
       transition_velocity="0.2"></contact_point>
   </default>
-  <contact_point name="heel_r" body="foot_r" pos="-0.06 -0.0702 0"></contact_point>
-  <contact_point name="toe_r" body="foot_r" pos="0.1636 -0.0702 0"></contact_point>
-  <contact_point name="heel_l" body="foot_l" pos="-0.06 -0.0702 0"></contact_point>
-  <contact_point name="toe_l" body="foot_l" pos="0.1636 -0.0702 0"></contact_point>
+  <geometry type="ContactSphere" name="heel_r" body="foot_r" pos="-0.06 -0.0702 0"></geometry>
+  <geometry type="ContactSphere" name="toe_r" body="foot_r" pos="0.1636 -0.0702 0"></geometry>
+  <geometry type="ContactSphere" name="heel_l" body="foot_l" pos="-0.06 -0.0702 0"></geometry>
+  <geometry type="ContactSphere" name="toe_l" body="foot_l" pos="0.1636 -0.0702 0"></geometry>
 </ground_contact_model>

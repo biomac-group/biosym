@@ -9,8 +9,10 @@ class CoordinateActuator(BaseActuator):
     CoordinateActuator and to MuJoCo's motor / the legacy "general" actuator:
     the commanded value is applied straight to the joint as a generalized torque.
 
-    Receives a list of parsed actuator dicts from the actuator parser, each like:
+    Receives a list of parsed actuator dicts from the actuator parser, each like::
+
         {"name": str, "joint": str, "min": float, "max": float, ...}
+
     -- source-agnostic, so the same class serves xml, mujoco, and osim inputs.
 
     forward() returns a joint-sized torque array with this actuator's commanded
@@ -24,6 +26,7 @@ class CoordinateActuator(BaseActuator):
         self.actuators = {a["name"]: a for a in actuator_dicts}
         self.n_actuators = len(self.actuators)
         self._defs = list(actuator_dicts)  # ordered, matches actuator_model order
+        self.optimal_force = jnp.array([float(a.get("optimal_force", 1.0)) for a in actuator_dicts])
         self.states = [f"torque_{name}" for name in self.actuators.keys()]
         self.state_vector = self.states
         self.bounds = {
@@ -61,12 +64,17 @@ class CoordinateActuator(BaseActuator):
         but unused here: a coordinate actuator's torque has no such history
         dependence.
         """
-        # Position of each actuator's joint in the model's coordinate list.
-        joint_names = [j["name"] for j in model.dicts["joints"]]
-        joint_idx = jnp.array([joint_names.index(a["joint"]) for a in self._defs])
+        # Position of each actuator's joint in the model's coordinate (DOF) vector. Not its position in
+        # ``model.dicts["joints"]``: that list also holds the locked, welded and driven joints, so the two differ on 3D
+        # models and the force would land on another coordinate, or outside the vector.
+        coordinate_names = [str(c).removeprefix("q_") for c in model.coordinates.names]
+        missing = [a["joint"] for a in self._defs if a["joint"] not in coordinate_names]
+        if missing:
+            raise ValueError(f"CoordinateActuator: no coordinate for the joint(s) {missing}.")
+        joint_idx = jnp.array([coordinate_names.index(a["joint"]) for a in self._defs])
 
         n_dof = model.coordinates.n
-        commanded = states.actuator_model  # one value per actuator, in _defs order
+        commanded = states.actuator_model * self.optimal_force  # one value per actuator, in _defs order
 
         if commanded.ndim == 1:
             out = jnp.zeros(n_dof)

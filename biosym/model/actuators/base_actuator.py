@@ -14,9 +14,11 @@ class BaseActuator(ABC):
     joint connects (+M on child, -M on parent).
 
     An actuator may touch several joints:
+
       - CoordinateActuator / PassiveTorques: one joint each.
       - Hill2d muscle: every joint it spans (via its moment arms).
       - TorqueActuator: every joint on the chain between its two bodies.
+
     This "one actuator, several joints" shape is why forward() returns a torque
     laid out over the model's joints, not a single scalar.
 

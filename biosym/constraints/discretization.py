@@ -10,11 +10,8 @@ from biosym.constraints.base_constraint import BaseConstraint
 # any constraint needs to be named Constraint, otherwise it will not be found by the OCP class
 class Constraint(BaseConstraint):
     """
-    Base class for discretization constraints in the biosym package.
-
-    This class provides a template for implementing specific discretization constraints.
-    It includes methods for evaluating the constraint function, computing the Jacobian,
-    and retrieving information about the constraint.
+    Continuity between neighbouring nodes: the states of node k+1 follow from node k with the chosen integration
+    scheme.
     """
 
     def __init__(self, model, settings, args):
