@@ -59,6 +59,8 @@ The model's ``.vtp`` meshes are found next to the ``.osim`` file (or in
 model's own forward kinematics; without geometry the model is drawn as a stick
 figure.
 
+The coordinate panel initially plots hip, knee, and ankle angles. Each dropdown selects any model coordinate. Rotations use degrees and translations use metres. Matching experimental measurements are overlaid when available. Choose the initial coordinates with ``ocp.view(joint_angles=["lumbar_extension", "arm_flex_r"])`` or ``biosym-view result.pkl --joint-angles lumbar_extension arm_flex_r``. Use ``joint_angles=False`` or ``--no-joint-angles`` to hide the panel.
+
 .. automodule:: biosym.results.viewer3d
    :members:
    :undoc-members:
