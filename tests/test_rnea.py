@@ -41,7 +41,7 @@ def test_rnea_aba_equivalence():
     # 3. Build the expected full torque mapping (actuated joints match tau, unactuated match 0)
     # Exposing the internal body spec joint coordinate map
     from biosym.utils.aba import _build_parent_index_map, _state_index_map, _force_index_map
-    
+
     bodies, parent_indices = _build_parent_index_map(list(m.dicts["bodies"]))
     qd_index_map = _state_index_map(m.speeds.names, "qd_")
     tau_index_map = _force_index_map(m)
@@ -120,7 +120,9 @@ def test_rnea_biosym_compatibility():
 
 def test_rnea_mass_matrix_equivalence():
     """Verify that the mass matrix computed via RNEA matches the one from model.run['mass_matrix']."""
-    m = model_module.load_model("tests/models/gait2d_torque/gait2d_torque.yaml", force_rebuild=False)
+    m = model_module.load_model(
+        "tests/models/gait2d_torque/gait2d_torque.yaml", force_rebuild=False, compile_eom=True
+    )
     assert m is not None
 
     states = m.default_states
@@ -153,4 +155,4 @@ def test_rnea_mass_matrix_equivalence():
     mass_matrix_biosym = m.run["mass_matrix"](states, constants)
 
     assert jnp.allclose(mass_matrix_rnea, mass_matrix_biosym, rtol=1e-6, atol=1e-6)
-    
+
