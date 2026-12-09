@@ -14,17 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import animation
 
-from biosym.utils.useful_functions import rotation_matrix_xyz
-
-
-def _local_to_global(values, slope_deg):
-    """Rotate model-frame positions or vectors into the global display frame."""
-    if values is None or slope_deg is None or float(slope_deg) == 0.0:
-        return values
-    rotation = rotation_matrix_xyz(
-        [0.0, 0.0, float(slope_deg)], force_2d=True, degrees=True
-    )
-    return np.asarray(values) @ rotation.T
+from biosym.utils.plotting import slope_to_global as _local_to_global
 
 
 try:
@@ -530,6 +520,7 @@ def _create_update_func(
     muscle_plot_objects,
     notebook=False,
     anim_sites=None,
+    slope_deg=None,
 ):
     """Return a Matplotlib FuncAnimation update callback.
 
@@ -542,6 +533,8 @@ def _create_update_func(
     anim_sites : numpy.ndarray, optional
         Simulated visualization-site positions with shape ``(frames, sites, 3)``
         used as endpoints for body-to-site segments.
+    slope_deg : float or None, optional
+        Model-to-global display rotation passed to muscle frame updates.
 
     Returns
     -------
@@ -606,6 +599,7 @@ def _create_update_func(
                 False, model, mode="update", ax=ax,
                 case=case_, non_zero_axes=non_zero_axes,
                 frame=f, plot_objects=muscle_plot_objects,
+                slope_deg=slope_deg,
             )
         return []
 
@@ -889,7 +883,8 @@ def plot_stick_figure(
     
     if hasmuscles:
         muscle_plot_objects = model.actuator_model.plot(
-            state_sequence, model, mode="init", ax=ax, case=case_, non_zero_axes=non_zero_axes
+            state_sequence, model, mode="init", ax=ax, case=case_, non_zero_axes=non_zero_axes,
+            slope_deg=slope_deg,
         )
     else:
         muscle_plot_objects = None
@@ -939,6 +934,7 @@ def plot_stick_figure(
             muscle_plot_objects,
             notebook=notebook,
             anim_sites=anim_site_positions,
+            slope_deg=slope_deg,
         )
         # Only add legend for multi-frame animations to avoid clutter in standing
         handles, labels = ax.get_legend_handles_labels()
