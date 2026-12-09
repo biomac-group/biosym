@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) (+ the Migration Guide),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.1]
+
+### Changed
+
+* Model visualizations now rotate to match the specified slope, including the skeleton, markers, muscles, and ground reaction forces.
+
+### Added
+
+* A 3D walking tracking example uses the SIPP muscle model to track marker, ground reaction force, and inverse kinematics data.
+* An uphill walking tutorial in Python and Jupyter demonstrates `slope_deg` and explains how `global` and `slope_aligned` frames are used for marker, ground reaction force, and inverse kinematics data.
+
 ## [0.2.0] -
 
 ### Changed
