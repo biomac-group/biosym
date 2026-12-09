@@ -18,6 +18,7 @@ requires-python = ">=3.11"
 authors = [
     { name = "Markus Gambietz" },
     { name = "Theodoros Balougias" },
+    { name = "Asghar Mahmoudi" },
     { name = "Yipeng Zhang" },
     { name = "Anne Koelewijn" },
 ]
