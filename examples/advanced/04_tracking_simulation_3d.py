@@ -64,6 +64,12 @@ ROOT = Path(find_repo_root())
 # .. code-block:: bash
 #
 #    uv run biosym-view examples/_results/tracking/walking_3d_tracking.pkl
+#
+# The bundled walking result is a saved last iterate. IPOPT stopped at its
+# iteration limit (status ``-1``, ``Maximum number of iterations exceeded``).
+# That solve took 3817 seconds, approximately 64 minutes. Inspect the printed
+# solver status when running a new solve: status ``0`` indicates convergence,
+# and status ``1`` indicates convergence to acceptable tolerances.
 
 # Sphinx-Gallery executes examples as __main__ without defining __file__.
 if (__name__ == "__main__" and "__file__" in globals()) or os.environ.get("BIOSYM_EXAMPLE_FULL") == "1":
@@ -73,4 +79,5 @@ if (__name__ == "__main__" and "__file__" in globals()) or os.environ.get("BIOSY
     walking = Collocation(str(ROOT / "examples" / "walking3d_tracking.yaml"))
     solution = walking.solve(visualize=False)
     print(f"3D tracking optimization runtime: {solution.info['wall_time_solve']:.2f} s")
+    print(f"3D tracking IPOPT status: {solution.info['status']}")
     walking.view(solution, cycles=2)
