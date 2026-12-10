@@ -13,7 +13,7 @@ authors:
     family-names: "Zhang"
   - given-names: "Anne D."
     family-names: "Koelewijn"
-version: "0.2.0"
+version: "0.2.1"
 repository-code: "https://github.com/biomac-group/biosym"
 url: "https://github.com/biomac-group/biosym"
 keywords:

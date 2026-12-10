@@ -55,7 +55,7 @@ def test_grf_uses_derived_forces_in_selected_channel_order():
     # Forces are absent from the optimization states and must be derived.
     states = States(q=jnp.array([[1.], [2.]]), qd=jnp.zeros((2, 1)))
     assert states.ext_forces is None
-    assert objective.grf_indices == (1, 0)
+    assert objective.grf_groups == ((1,), (0,))
     assert float(objective.get_objfun()(states, Globals())) == pytest.approx(.5)
     gradient, _ = objective.get_gradient()(states, Globals())
     np.testing.assert_allclose(gradient.q, [[-1.], [-1.]], rtol=1e-6)

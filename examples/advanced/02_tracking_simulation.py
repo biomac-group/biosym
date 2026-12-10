@@ -10,7 +10,7 @@ that matches the model.
 
 This tutorial follows those measurements from their source files to the shared
 ``TrackingData`` object used by the tracking objectives. We load the bundled
-walking trial, average half gait cycles, inspect and select signals, and plot
+walking trial, average half gait cycles, inspect the shared data table, and plot
 their means and variation. Finally, we solve a walking optimization, animate
 the tracked motion, and report the optimization runtime.
 
@@ -157,26 +157,23 @@ print("First three knee angles (rad):", np.round(knee["mean"][:3], 4))
 print("First three knee variances (rad squared):", np.round(knee["var"][:3], 4))
 
 ###############################################################################
-# Select measurements by name
-# ---------------------------
+# How TrackingData works
+# ----------------------
 #
-# The objectives select measurements by name, so the source file's column order
-# does not determine the order used for tracking. ``extract_data`` returns an
-# independent subset in the requested order.
+# ``TrackingData`` stores experimental signals and their preprocessing settings
+# in one object. ``from_config`` loads the sources into the ``variables`` table.
+# Each row represents one scalar signal and contains its values, variance, unit,
+# and source name. A marker occupies three rows, one for each axis.
 #
-# A marker selection retains its three axis rows. GRFs and IK coordinates are
-# selected as individual scalar channels. Omitting the names selects every
-# signal of the requested type.
-
-markers = tracking.extract_data("marker", ["RANK", "CLAV", "LKNE"])
-grf_names = ["ground_force_vy", "1_ground_force_vx", "ground_force_vx"]
-grfs = tracking.extract_data("GRF", grf_names)
-angles = tracking.extract_data("angle", ["knee_angle_l", "pelvis_tx", "hip_flexion_r"])
-
-print("Selected marker channels:", markers.variables["source_name"].tolist())
-print("Selected forces:", grfs.variables["name"].tolist())
-print("Selected IK coordinates:", angles.variables["name"].tolist())
-print("All marker-axis signals:", tracking.extract_data("marker").n_variables)
+# In the raw object, ``mean`` holds the measured samples and ``var`` is zero.
+# ``preprocess`` creates a new object on a common normalized grid and calculates
+# means and variances across the selected segments.
+# Here, ``raw_tracking`` retains the source measurements, while ``tracking``
+# holds the resampled means and variances used for plotting and tracking.
+#
+# ``Collocation`` builds one processed object from its ``tracking_data``
+# configuration. The tracking objectives use ``extract_data`` to retrieve
+# measurements from this shared object and compare them with model outputs.
 
 ###############################################################################
 # Plot the mean and variation of each source
@@ -232,6 +229,7 @@ model_force_names = [
     "f_foot_r_y",
     "f_foot_r_z",
 ]
+grf_names = ["ground_force_vy", "1_ground_force_vx", "ground_force_vx"]
 indices = tracking.model_grf_indices(grf_names, model_force_names)
 print("Experimental order:", grf_names)
 print("Model indices:", indices)
