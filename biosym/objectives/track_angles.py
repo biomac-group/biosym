@@ -7,40 +7,6 @@ import jax.numpy as jnp
 from biosym.objectives.base_objective import BaseObjective
 
 
-DEFAULT_ANGLE_ALIASES = {
-    "hip_r": "hip_flexion_r",
-    "knee_r": "knee_angle_r",
-    "ankle_r": "ankle_angle_r",
-    "hip_l": "hip_flexion_l",
-    "knee_l": "knee_angle_l",
-    "ankle_l": "ankle_angle_l",
-}
-
-
-def _resolve_tracking_names(joints, tracking_data, angle_mapping=None):
-    """Resolve model coordinate names to available tracking-data channels."""
-    available = set(
-        tracking_data.variables.loc[
-            tracking_data.variables["type"] == "angle", "name"
-        ]
-    )
-    overrides = {
-        str(name).removeprefix("q_"): str(source_name)
-        for name, source_name in dict(angle_mapping or {}).items()
-    }
-
-    resolved = []
-    for joint in joints:
-        model_name = str(joint).removeprefix("q_")
-        if model_name in overrides:
-            resolved.append(overrides[model_name])
-        elif model_name in available:
-            resolved.append(model_name)
-        else:
-            resolved.append(DEFAULT_ANGLE_ALIASES.get(model_name, model_name))
-    return resolved
-
-
 class Objective(BaseObjective):
     """
     Objective term for tracking experimental joint angles.
@@ -88,9 +54,8 @@ class Objective(BaseObjective):
         if not self.joints:
             raise ValueError("track_angles has no coordinates left after exclusions.")
 
-        tracking_names = _resolve_tracking_names(
+        tracking_names = tracking_data.resolve_angle_names(
             self.joints,
-            tracking_data,
             kwargs.get("angle_mapping"),
         )
         tracking = tracking_data.extract_data("angle", tracking_names)
@@ -149,7 +114,6 @@ def objfun(states, globals_, settings, info):
     """
     Objective function: Track joint angles vs experimental mean.
     """
-
     # read expected values from settings passed in
     q_exp = settings["q_exp"]
     q_var = settings["q_var"]

@@ -554,7 +554,7 @@ class Collocation:
                       "the solution is returned and can be saved with ocp.save_results().")
         return self.solution
 
-    def view(self, solution=None, cycles=3, geometry_dir=None, port=8080, block=True):
+    def view(self, solution=None, cycles=3, geometry_dir=None, port=8080, block=True, joint_angles=True):
         """
         Play a solution in the browser (3D viewer).
 
@@ -571,6 +571,12 @@ class Collocation:
             Port of the web server (http://localhost:<port>).
         block : bool
             Keep playing until interrupted; with False the viewer is returned.
+        joint_angles : bool or str or sequence of str
+            True initially plots hip, knee, and ankle coordinates. A coordinate
+            name or sequence selects other initial plots, for example
+            ``["lumbar_extension", "arm_flex_r"]``. Each plot can select any
+            model coordinate and overlays matching measurements. False hides
+            the panel. Default True.
 
         Returns
         -------
@@ -584,7 +590,8 @@ class Collocation:
             raise ValueError("Nothing to view: solve the problem or pass a solution.")
         return viewer3d.view_solution(self.model, solution, cycles=cycles, geometry_dir=geometry_dir,
                                       port=port, block=block, title=self.settings.get("name", "biosym"),
-                                      settings=self.settings)
+                                      settings=self.settings, tracking_data=self.objective.tracking_data,
+                                      joint_angles=joint_angles)
 
     def save_results(self, path=None, solution=None, **kwargs):
         """
