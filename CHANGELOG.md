@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2]
+
+### Changed
+
+* `metabolics.bhargava_act_rate`: the slow-twitch activation term is the BioMAC-Sim-Toolbox's again, `sin(pi/2 min(a, 1)) + delta^2` (`delta = max(a - 1, 0)`, smoothed as before), instead of `4/pi * a + delta^2` (v0.2.1). `SLOW_TWITCH_SLOPE` is removed. Walking solves with the line term and a work smoothing of 1 W reached the 1.7 m/s speed bound; with the toolbox term and the speed bound at 1.5 m/s the free walking speed was 1.1-1.2 m/s (3 seeds each, `sensitivity` project, 2026-12-22). Only the shortening-lengthening heat now differs from the toolbox's `getEratec_bhargavaact`.
+* `cot_term` / `metabolic_cost_term` option `epsilon_work` (and `bhargava_act_rate(..., epsilon_work=None)`): smoothing constant of the work term alone, in W. Default: `epsilon`, so nothing changes unless it is set.
+
 ## [0.2.1]
 
 ### Changed

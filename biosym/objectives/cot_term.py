@@ -59,6 +59,8 @@ class Objective(BaseObjective):
     lengthening_heat : bool, optional
         ``False`` drops the lengthening term of the Bhargava shortening-lengthening heat, so lengthening is free and earns
         no heat (see `metabolics.bhargava_act_rate`, whose heat is corrected against the toolbox's). Default True.
+    epsilon_work : float, optional
+        Smoothing of the work term of the Bhargava rate alone, in W (see `metabolics.bhargava_act_rate`). Default: ``epsilon``.
     fast_twitch : float, optional
         Fast-twitch fibre fraction of every muscle, replacing the toolbox's per-muscle table. Default: the table.
     """
@@ -69,6 +71,7 @@ class Objective(BaseObjective):
         # All node blocks of the problem; one more than nnodes when periodic (the wrap node).
         self.n_nodes = int(settings.get("nnodes_dur", settings["nnodes"]))
         self.epsilon = float(kwargs.get("epsilon", 1e-3))
+        self.epsilon_work = self.epsilon if kwargs.get("epsilon_work") is None else float(kwargs["epsilon_work"])
         self.metabolic_model = kwargs.get("metabolic_model", "bhargavaact")
         if self.metabolic_model not in ("bhargavaact", "umberger"):
             raise ValueError("cot_term: metabolic_model must be 'bhargavaact' or 'umberger'.")
@@ -116,6 +119,7 @@ class Objective(BaseObjective):
             "mass": self.mass,
             "gravity": self.gravity,
             "epsilon": self.epsilon,
+            "epsilon_work": self.epsilon_work,
             "rigid_tendon": self.rigid_tendon,
             "metabolic_model": self.metabolic_model,
             "lengthening_heat": self.lengthening_heat,
@@ -192,7 +196,8 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
         )
     else:
         edot = metabolics.bhargava_act_rate(
-            F_ce, act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, info["epsilon"], lengthening_heat=info["lengthening_heat"]
+            F_ce, act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, info["epsilon"], lengthening_heat=info["lengthening_heat"],
+            epsilon_work=info.get("epsilon_work")
         )
     rate = jnp.sum(jnp.mean(edot, axis=0)) / info["mass"]
     speed = jnp.linalg.norm(jnp.ravel(globals_.speed))
