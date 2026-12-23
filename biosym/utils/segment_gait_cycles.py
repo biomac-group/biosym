@@ -9,8 +9,35 @@ import pandas as pd
 
 from biosym.utils import read_mot, read_trc
 
-# Default base for relative tracking-objective files is the repository root.
+# Source checkout only: its root and its example_data/ folder are the last places searched for a relative file.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_data_path(file_path, data_dir=None):
+    """
+    Absolute path of a tracking file.
+
+    ``~`` is expanded and absolute paths are used as they are. A relative path is looked up, in this order, in ``data_dir``
+    (if given: then only there), in the current working directory, and, for a source checkout of biosym, in its root and in
+    ``example_data/``. The first existing file wins; a missing file raises ``FileNotFoundError`` that lists the places
+    searched, so ``data/tier1/markers.trc`` works from the folder the script is run in.
+    """
+    path = Path(os.path.expanduser(str(file_path)))
+    if path.is_absolute():
+        return path
+    if data_dir is not None:
+        bases = [Path(data_dir).resolve()]
+    else:
+        bases = [Path.cwd(), PROJECT_ROOT, PROJECT_ROOT / "example_data"]
+    candidates = [(base / path).resolve() for base in bases]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    searched = "\n  ".join(str(c) for c in candidates)
+    raise FileNotFoundError(
+        f"Tracking file '{file_path}' not found. Relative paths are looked up in the working directory "
+        f"({Path.cwd()}) unless 'data_dir' is given. Searched:\n  {searched}"
+    )
 
 
 def read_tracking_objective_files(
@@ -21,29 +48,16 @@ def read_tracking_objective_files(
 ) -> tuple[pd.DataFrame | None, pd.DataFrame | None, pd.DataFrame | None]:
     """
     Load IK (.mot), GRF (.mot) and TRC (.trc).
-    Paths can be absolute (including '~') or relative to data_dir.
-    If data_dir is not provided, relative paths are resolved from PROJECT_ROOT.
-    Missing files yield None with a warning.
-    
+
+    Paths can be absolute (including '~') or relative; see `resolve_data_path` (relative to ``data_dir`` if given,
+    else to the working directory). A file that does not exist raises ``FileNotFoundError``; a file that is not given
+    yields None.
+
     Can accept either file paths (str/Path) or already-loaded DataFrames.
     If a DataFrame is passed, it is returned as-is without reading from disk.
     """
-    base = Path(data_dir).resolve() if data_dir is not None else PROJECT_ROOT
-
     def resolve_path(file_path):
-        if file_path is None:
-            return None
-        
-        # Expand user home directory (~)
-        expanded_path = os.path.expanduser(str(file_path))
-        path_obj = Path(expanded_path)
-        
-        # If absolute (including expanded '~'), use it directly.
-        if path_obj.is_absolute():
-            return path_obj
-            
-        # Otherwise, resolve relative to base.
-        return (base / path_obj).resolve()
+        return resolve_data_path(file_path, data_dir)
 
     # Handle ik_file - can be path or DataFrame
     if ik_file is not None:

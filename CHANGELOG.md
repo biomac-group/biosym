@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.2]
 
+### Fixed
+
+* Tracking objectives: a relative `trc_file`, `grf_file` or `ik_file` in `tracking_data` (for example `data/tier1/markers.trc`) is looked up in the working directory, like the model, initial guess and output paths. In 0.2.1 it was looked up in the folder above the installed package (`site-packages/` for a pip install), so a YAML that worked in a source checkout failed with `FileNotFoundError` after `pip install biosym`. The lookup is `utils.segment_gait_cycles.resolve_data_path` (absolute, then `data_dir` if given, else the working directory, then the source checkout's root and `example_data/`); a missing file raises `FileNotFoundError` that lists the places searched. `read_tracking_objective_files` no longer claims to return None for a missing file (it never did).
+
 ### Changed
 
 * `metabolics.bhargava_act_rate`: the slow-twitch activation term is the BioMAC-Sim-Toolbox's again, `sin(pi/2 min(a, 1)) + delta^2` (`delta = max(a - 1, 0)`, smoothed as before), instead of `4/pi * a + delta^2` (v0.2.1). `SLOW_TWITCH_SLOPE` is removed. Walking solves with the line term and a work smoothing of 1 W reached the 1.7 m/s speed bound; with the toolbox term and the speed bound at 1.5 m/s the free walking speed was 1.1-1.2 m/s (3 seeds each, `sensitivity` project, 2026-12-22). Only the shortening-lengthening heat now differs from the toolbox's `getEratec_bhargavaact`.
