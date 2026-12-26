@@ -22,6 +22,34 @@ def _find_muscle_member(model):
     raise ValueError("cot_term: the model has no Hill-type muscles.")
 
 
+def _replace_fractions(fractions, names, changed):
+    """
+    Replace the fast-twitch fraction of single muscles.
+
+    Parameters
+    ----------
+    fractions : jax.Array
+        One fraction per muscle.
+    names : list of str
+        Muscle names, with or without a ``_r`` / ``_l`` suffix.
+    changed : dict
+        New fractions by muscle name without the suffix.
+
+    Returns
+    -------
+    jax.Array
+        The fractions with the changed values. Raises ``KeyError`` for a name the model does not have and ``ValueError`` for
+        a fraction outside [0, 1].
+    """
+    stems = [n[:-2] if n.endswith(("_r", "_l")) else n for n in names]
+    unknown = sorted(set(changed) - set(stems))
+    if unknown:
+        raise KeyError(f"cot_term: no muscle named {unknown} (fast_twitch_by_muscle, names without _r/_l).")
+    if not all(0.0 <= float(v) <= 1.0 for v in changed.values()):
+        raise ValueError("cot_term: fast-twitch fractions must lie in [0, 1].")
+    return jnp.asarray([float(changed.get(s, f)) for s, f in zip(stems, fractions.tolist(), strict=True)], dtype=fractions.dtype)
+
+
 class Objective(BaseObjective):
     """
     Cost of transport from the smooth Bhargava model (``bhargavaact``; the module docstring of
@@ -66,6 +94,9 @@ class Objective(BaseObjective):
         Smoothing of the work term of the Bhargava rate alone, in W (see `metabolics.bhargava_act_rate`). Default: ``epsilon``.
     fast_twitch : float, optional
         Fast-twitch fibre fraction of every muscle, replacing the toolbox's per-muscle table. Default: the table.
+    fast_twitch_by_muscle : dict, optional
+        Fast-twitch fibre fraction of single muscles, for example ``{soleus: 0.27}``. Names are given without ``_r`` / ``_l`` and
+        change both sides; the other muscles keep their value. Not together with ``fast_twitch``.
     """
 
     def __init__(self, model, settings, **kwargs):
@@ -97,6 +128,10 @@ class Objective(BaseObjective):
             self.FT = jnp.asarray(metabolics.fast_twitch_fractions(member.names), dtype=float)
         if kwargs.get("fast_twitch") is not None:
             self.FT = jnp.full_like(self.FT, float(kwargs["fast_twitch"]))
+        if kwargs.get("fast_twitch_by_muscle"):
+            if kwargs.get("fast_twitch") is not None:
+                raise ValueError("cot_term: give fast_twitch or fast_twitch_by_muscle, not both.")
+            self.FT = _replace_fractions(self.FT, member.names, kwargs["fast_twitch_by_muscle"])
         self.lengthening_heat = bool(kwargs.get("lengthening_heat", True))
         alpha0 = jnp.asarray(mc["alpha0"]).reshape(-1)
         self.sin_a0 = jnp.sin(alpha0)

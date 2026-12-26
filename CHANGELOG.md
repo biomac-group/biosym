@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.3]
 
+### Added
+
+* `cot_term` / `metabolic_cost_term` option `fast_twitch_by_muscle`: the fast-twitch fibre fraction of single muscles, for example `{soleus: 0.27}` (names without `_r`/`_l`, both sides change; the other muscles keep the table value). Unknown muscle names, fractions outside [0, 1] and the combination with `fast_twitch` raise an error.
+
 ### Fixed
 
 * Model cache: the file name of a cached model holds the JAX version. The pickled functions contain code of the JAX release that built them, so a model cached under one version could fail under another (cache written with 0.12.1, read with 0.12.2: `TypeError: _get_fastpath_data() takes 7 positional arguments but 8 were given`). Models are built once more after this update and after every JAX update.
