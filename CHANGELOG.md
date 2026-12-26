@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3]
+
+### Changed
+
+* `cot_term` / `metabolic_cost_term`: the metabolic rate of an interval is evaluated with the muscle state (activation, fibre length, excitation) at the end of the interval, the node its fibre velocity `(s[k+1] - s[k]) / h` belongs to in the muscle equations of the dynamics constraint (backward Euler). Up to 0.2.2 the same velocity was combined with the state at the start of the interval (forward difference, as in the BioMAC-Sim-Toolbox), so the cost used a muscle force that the dynamics never see, and the optimiser could lower the cost with node-to-node oscillations of the activations. In 3D walking at 1.3 m/s (one body, 3 initial guesses, 50 nodes per half cycle; `sensitivity` project, 2026-12-26) the mid-stance ripple fell by a factor of about 5 to 24 in the vertical ground reaction force and 12 to 44 in the activations. On the same motion the cost of transport reads 10-13 % higher than before. Objective values and solutions of 0.2.2 and earlier are not comparable with those of 0.2.3; the stored example solutions were not recomputed.
+
 ## [0.2.2]
 
 ### Fixed
