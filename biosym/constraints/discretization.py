@@ -30,6 +30,11 @@ class Constraint(BaseConstraint):
             self.n_var = len(self.model.body_origins)
             raise NotImplementedError("Only 'q' mode is currently implemented for discretization constraints.")
 
+        mode = args.get("mode", "backward")
+        if mode != "backward":
+            raise ValueError(f"discretization: mode '{mode}' is not supported. The dynamics and the muscles use backward "
+                             "Euler, so 'backward' is the only mode.")
+
         self.adaptive_h = settings["discretization"]["args"].get("adaptive_h", False)
 
         self.sections, self.section_constraints = find_dependents(model)

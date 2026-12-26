@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from biosym.model.actuators.actuator_models.hill2d import Hill2d
+from biosym.utils.plotting import slope_to_global
 
 # OpenSim Millard2012EquilibriumMuscle defaults, used whenever a muscle's XML
 # doesn't override the corresponding curve/dynamics parameter.
@@ -679,6 +680,7 @@ class Millard2012(Hill2d):
 
         case = kwargs.get("case", "3D")
         non_zero_axes = kwargs.get("non_zero_axes")
+        slope_deg = kwargs.get("slope_deg", getattr(model, "slope_deg", None))
 
         if mode == "init":
             self._path_points_local = []
@@ -701,6 +703,7 @@ class Millard2012(Hill2d):
             self.muscle_lines = []
             for path in self._path_points_local:
                 pts = np.array([body_pos.get(body, np.zeros(3)) + local for body, local in path])
+                pts = slope_to_global(pts, slope_deg)
                 if case == "2D":
                     (l,) = ax.plot(pts[:, non_zero_axes[0]], pts[:, non_zero_axes[1]], color="0.6", linewidth=1.0)
                 else:

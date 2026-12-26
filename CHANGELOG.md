@@ -4,10 +4,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) (+ the Migration Guide),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.3]
+
+### Added
+
+* `cot_term` / `metabolic_cost_term` option `fast_twitch_by_muscle`: the fast-twitch fibre fraction of single muscles, for example `{soleus: 0.27}` (names without `_r`/`_l`, both sides change; the other muscles keep the table value). Unknown muscle names, fractions outside [0, 1] and the combination with `fast_twitch` raise an error.
+
+### Fixed
+
+* Model cache: the file name of a cached model holds the JAX version. The pickled functions contain code of the JAX release that built them, so a model cached under one version could fail under another (cache written with 0.12.1, read with 0.12.2: `TypeError: _get_fastpath_data() takes 7 positional arguments but 8 were given`). Models are built once more after this update and after every JAX update.
+* The examples `basic/01_model_loading_and_usage.py` and `basic/03_batching_and_model_functions.py` run again: they use the symbolic equations (`model.run["kane"]`) and now load the model with `compile_eom=True`, which is no longer the default of `load_model`. Before, they stopped with `KeyError: 'kane'`.
+* Discretization setting `mode`: any value other than `backward` raises a `ValueError`. Before, every other value, also a misspelt one, silently took the velocity of the current node in the position rows, while accelerations and muscles stayed backward Euler.
+
+### Changed
+
+* `cot_term` / `metabolic_cost_term`: the metabolic rate of an interval is evaluated with the muscle state (activation, fibre length, excitation) at the end of the interval, the node its fibre velocity `(s[k+1] - s[k]) / h` belongs to in the muscle equations of the dynamics constraint (backward Euler). Up to 0.2.2 the same velocity was combined with the state at the start of the interval (forward difference, as in the BioMAC-Sim-Toolbox), so the cost used a muscle force that the dynamics never see, and the optimiser could lower the cost with node-to-node oscillations of the activations. In 3D walking at 1.3 m/s (one body, 3 initial guesses, 50 nodes per half cycle; `sensitivity` project, 2026-12-26) the mid-stance ripple fell by a factor of about 5 to 24 in the vertical ground reaction force and 12 to 44 in the activations. On the same motion the cost of transport reads 10-13 % higher than before. Objective values and solutions of 0.2.2 and earlier are not comparable with those of 0.2.3; the stored example solutions were not recomputed.
+
+## [0.2.2]
+
+### Fixed
+
+* Tracking objectives: a relative `trc_file`, `grf_file` or `ik_file` in `tracking_data` (for example `data/tier1/markers.trc`) is looked up in the working directory, like the model, initial guess and output paths. In 0.2.1 it was looked up in the folder above the installed package (`site-packages/` for a pip install), so a YAML that worked in a source checkout failed with `FileNotFoundError` after `pip install biosym`. The lookup is `utils.segment_gait_cycles.resolve_data_path` (absolute, then `data_dir` if given, else the working directory, then the source checkout's root and `example_data/`); a missing file raises `FileNotFoundError` that lists the places searched. `read_tracking_objective_files` no longer claims to return None for a missing file (it never did).
+
+### Changed
+
+* `metabolics.bhargava_act_rate`: the slow-twitch activation term is the BioMAC-Sim-Toolbox's again, `sin(pi/2 min(a, 1)) + delta^2` (`delta = max(a - 1, 0)`, smoothed as before), instead of `4/pi * a + delta^2` (v0.2.1). `SLOW_TWITCH_SLOPE` is removed. Walking solves with the line term and a work smoothing of 1 W reached the 1.7 m/s speed bound; with the toolbox term and the speed bound at 1.5 m/s the free walking speed was 1.1-1.2 m/s (3 seeds each, `sensitivity` project, 2026-12-22). Only the shortening-lengthening heat now differs from the toolbox's `getEratec_bhargavaact`.
+* `cot_term` / `metabolic_cost_term` option `epsilon_work` (and `bhargava_act_rate(..., epsilon_work=None)`): smoothing constant of the work term alone, in W. Default: `epsilon`, so nothing changes unless it is set.
+
+## [0.2.1]
+
+### Changed
+
+* Model visualizations now rotate to match the specified slope, including the skeleton, markers, muscles, and ground reaction forces.
+
+### Added
+
+* A 3D walking tracking example uses the SIPP muscle model to track marker, ground reaction force, and inverse kinematics data.
+* An uphill walking tutorial in Python and Jupyter demonstrates `slope_deg` and explains how `global` and `slope_aligned` frames are used for marker, ground reaction force, and inverse kinematics data.
+
 ## [0.2.0] -
 
 ### Changed
 
+* The 3D viewer can plot every model coordinate through coordinate selectors or `ocp.view(joint_angles=[...])` and `biosym-view --joint-angles ...`. Hip, knee, and ankle remain the initial selection. Experimental channel mapping is shared with the angle-tracking objective. Plot preparation lives in `viewer3d.py` and handles translations, missing measurements, and mirrored coordinate signs.
 * `cot_term` works with the rigid-tendon `MujocoMuscle`: `MujocoMuscle.get_lce(states)` gives the fibre length (MuJoCo's normalised length) and velocity (`v / L0`) from `q` and `qd`, the contractile force is the active force `fmax a FL FV`, `alpha0` is 0, and `gamma` (the force-length width of the Bhargava model, which MuJoCo's curve lacks) is matched to the half-maximum width of MuJoCo's FL, `((lmax - lmin) / 4)^2 / ln 2`, with a warning. `additional_parameters.actuators.muscle_model` (gait3d, degroote2016) replaces OpenSim muscles only; with a MuJoCo `<mujoco_muscle>` model it raises instead of rerouting.
 * The total objective and its gradient (`ObjectiveFunction.objfun`, `gradfun`) are no longer one `jax.jit` of all terms. Every objective term keeps its own executable and only the weighted sum is jitted on top (`objfun._weighted_sum`). One jit inlines all terms into a single XLA module, and XLA's CPU compile time grows faster than linearly with module size: for the MyoFullBody walking problem the gradient compiled in 460 s as one module, against 0.1 s + 50 s + 46 s for its three terms alone. The term executables are the ones the iteration logger and the result summaries call, so they are no longer compiled a second time.
 * `BodyKinematics(model, bodies=...)` and `BodyKinematics.restrict(bodies)` walk only the given bodies and their ancestors; the other bodies are output as identity and zero, so the output layout is unchanged. Contact models walk only the bodies that carry their geometries (also for models loaded from the model cache, `BaseContact.__setstate__`). JAX cannot prune the unused bodies itself (they are stacked before rows are picked), and on large models they dominated the compile time of everything differentiated through the contact kinematics (MyoFullBody's feet need 11 of 69 bodies).

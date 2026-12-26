@@ -119,7 +119,7 @@ def _tree(folder, prefix, skip=("__pycache__", "_results")):
 
 
 _EXAMPLE_DATA = ["marker_data.trc", "grf_data.mot", "ik_data.mot", "gait_avg_joint_angles.mot", "gait_avg_grf.mot",
-                 "fukuchi_running_3_5ms.npz"]
+                 "fukuchi_running_3_5ms.npz", "uphill_walking.trc", "uphill_walking_grf.mot", "uphill_walking_ik.mot"]
 MODEL_BUNDLES["biosym_examples.zip"] = (
     _tree(ROOT_DIR / "examples", "examples")
     + _tree(SIPP_SRC, "docs/_models/sipp_runmad")

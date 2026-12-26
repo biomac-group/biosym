@@ -24,10 +24,20 @@ import pickle
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from biosym.results.data import _coordinate_kinds
 from biosym.utils import useful_functions as uf
+from biosym.utils.tracking_data import DEFAULT_ANGLE_ALIASES, TrackingData
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from numpy.typing import ArrayLike
+
+    from biosym.model.model import BiosymModel
 
 
 # ---------------------------------------------------------------------------
@@ -381,12 +391,13 @@ def expand_half_cycle(q, names, mirror_negate=None):
         raise ValueError(f"mirror_negate: not coordinates of this model: {sorted(unknown)}")
     perm = [names.index(_mirror_name(n)) if _mirror_name(n) in names else i for i, n in enumerate(names)]
     sign = np.array([-1.0 if n in flip else 1.0 for n in names])
-    tx = names.index("pelvis_tx")
-    half = q[-1, tx] - q[0, tx]
+    tx = names.index("pelvis_tx") if "pelvis_tx" in names else None
+    half = q[-1, tx] - q[0, tx] if tx is not None else 0.0
     second = sign * q[:-1][:, perm]
-    second[:, tx] += half
     closing = q[:1].copy()
-    closing[0, tx] += 2.0 * half
+    if tx is not None:
+        second[:, tx] += half
+        closing[0, tx] += 2.0 * half
     return np.concatenate([q[:-1], second, closing])
 
 
@@ -630,6 +641,8 @@ def motion_from_solution(solution, model, cycles=1, settings=None):
         match the solution it also has ``activation`` ``(frames, n_muscles)`` and
         ``muscle_names`` (file order); for an implicit contact law it has ``wrench`` ``(frames, bodies, 6)`` (contact
         force and moment about the body origins, body weights) and ``wrench_bodies``.
+        ``source_q``, ``source_nnodes`` and ``source_dur`` retain the original
+        tracked interval before mirroring and repetition.
     """
     if isinstance(solution, (str, Path)):
         with open(solution, "rb") as f:
@@ -638,6 +651,7 @@ def motion_from_solution(solution, model, cycles=1, settings=None):
     q = np.asarray(states.q, dtype=float)
     n = len(q)
     dur = float(np.ravel(globals_.dur)[0]) if globals_ is not None else float(n)
+    source_nnodes, source_dur, source_q = n, dur, q.copy()
     speed = float(np.linalg.norm(np.ravel(globals_.speed))) if globals_ is not None else 0.0
     h = dur / max(n - 1, 1)
     act, muscle_names = _muscle_activation(states, model)
@@ -650,19 +664,19 @@ def motion_from_solution(solution, model, cycles=1, settings=None):
         if wrench is not None:
             wrench = np.concatenate([wrench[:-1], mirror_wrench(wrench[:-1], wrench_bodies), wrench[:1]])
         n, dur = len(q), 2.0 * dur
-    tx = [c.removeprefix("q_") for c in model.coordinates.names].index("pelvis_tx")
-    stride = q[-1, tx] - q[0, tx] if n > 1 else 0.0
+    names = [str(c).removeprefix("q_") for c in model.coordinates.names]
+    stride = np.zeros(q.shape[1])
+    if n > 1 and "pelvis_tx" in names:
+        tx = names.index("pelvis_tx")
+        stride[tx] = q[-1, tx] - q[0, tx]
     blocks = []
     for c in range(max(int(cycles), 1)):
-        shift = np.zeros(q.shape[1])
-        shift[tx] = stride * c
-        blocks.append((q[:-1] if n > 1 else q) + shift)
+        blocks.append((q[:-1] if n > 1 else q) + stride * c)
     if n > 1:
-        last = np.zeros(q.shape[1])
-        last[tx] = stride * (len(blocks) - 1)
-        blocks.append(q[-1:] + last)
+        blocks.append(q[-1:] + stride * (len(blocks) - 1))
     q_all = np.concatenate(blocks)
-    meta = {"dur": dur, "speed": speed, "nnodes": n}
+    meta = {"dur": dur, "speed": speed, "nnodes": n,
+            "source_nnodes": source_nnodes, "source_dur": source_dur, "source_q": source_q}
     if act is not None:
         meta["activation"] = np.concatenate([act[:-1]] * len(blocks[:-1]) + [act[-1:]]) if n > 1 else act
         meta["muscle_names"] = muscle_names
@@ -679,6 +693,205 @@ def _quat(R):
     from viser.transforms import SO3
 
     return SO3.from_matrix(R).wxyz
+
+
+def _plot_coordinates(names: list[str], coordinates: str | Sequence[str] | None) -> list[str]:
+    """Select initial plots from model coordinate names.
+
+    Parameters
+    ----------
+    names : list of str
+        Available model coordinate names without ``q_`` prefixes.
+    coordinates : str or sequence of str or None
+        Initial selection. None selects hip, knee, and ankle where available.
+
+    Returns
+    -------
+    list of str
+        Validated coordinate names in plot order.
+    """
+    if coordinates is None:
+        canonical = {DEFAULT_ANGLE_ALIASES.get(name, name): name for name in names}
+        selected = [
+            next((canonical[joint + side] for side in ("_r", "_l", "") if joint + side in canonical), None)
+            for joint in ("hip_flexion", "knee_angle", "ankle_angle")
+        ]
+        return [name for name in selected if name is not None] or names[:3]
+    selected = [
+        str(name).removeprefix("q_") for name in ([coordinates] if isinstance(coordinates, str) else coordinates)
+    ]
+    unknown = set(selected) - set(names)
+    if unknown:
+        raise ValueError(f"Unknown plot coordinates: {sorted(unknown)}")
+    return selected
+
+
+def prepare_joint_angles(
+    model: BiosymModel,
+    q: ArrayLike,
+    meta: dict,
+    settings: dict | None = None,
+    tracking_data: TrackingData | None = None,
+    *,
+    coordinates: str | Sequence[str] | None = None,
+) -> dict | None:
+    """Prepare model coordinate curves and matching experimental measurements.
+
+    Parameters
+    ----------
+    model : BiosymModel
+        Model defining coordinate names and joint types.
+    q : array-like
+        Viewer coordinates, including mirrored and repeated frames.
+    meta : dict
+        Interval metadata returned by :func:`motion_from_solution`.
+    settings : dict or None
+        Collocation settings containing periodicity and angle mappings.
+    tracking_data : TrackingData or None
+        Preprocessed measurements shared with the tracking objective.
+    coordinates : str or sequence of str or None
+        Initially plotted model coordinates, with optional ``q_`` prefixes.
+        Defaults to hip, knee, and ankle on the right, falling back to the left
+        or the first three available coordinates. Every coordinate remains
+        selectable in the viewer.
+
+    Returns
+    -------
+    dict or None
+        Axis, initial selection, and curves keyed by model coordinate name.
+        Rotations use degrees and translations use metres. Missing references
+        contain NaNs. Single-frame motions return None.
+    """
+    settings = settings or {}
+    cycle_nodes = int(meta["nnodes"])
+    if cycle_nodes < 2:
+        return None
+    q = np.asarray(q, dtype=float)
+    if q.ndim != 2 or len(q) < cycle_nodes or q.shape[1] != len(model.coordinates.names):
+        raise ValueError("Viewer coordinates must contain a complete interval in model coordinate order.")
+    names = [str(name).removeprefix("q_") for name in model.coordinates.names]
+    selected = _plot_coordinates(names, coordinates)
+    if not selected:
+        return None
+
+    symmetric, negate = periodic_symmetry(settings)
+    segmented = tracking_data is not None and tracking_data.segment_gait_cycle
+    half_reference = tracking_data is not None and tracking_data.gait_cycle in ("half", "gait_cycle_half")
+    mirrored = symmetric and segmented and half_reference
+    source_nodes = int(meta.get("source_nnodes", (cycle_nodes + 1) // 2 if symmetric else cycle_nodes))
+    full_cycle = symmetric and (segmented or tracking_data is None)
+    plotted_q = q[:cycle_nodes] if full_cycle else np.asarray(meta.get("source_q", q[:source_nodes]))
+    plot_nodes = len(plotted_q)
+    reference_nodes = (plot_nodes + 1) // 2 if mirrored else plot_nodes
+    if plot_nodes < 2 or (mirrored and plot_nodes % 2 != 1):
+        raise ValueError("A tracked interval requires two nodes; a mirrored cycle requires an odd node count.")
+    reference = np.full((reference_nodes, len(names)), np.nan)
+    if tracking_data is not None:
+        mapping = next(
+            (
+                (obj.get("args") or {}).get("angle_mapping")
+                for obj in settings.get("objectives", []) or []
+                if obj.get("name") == "track_angles"
+            ),
+            None,
+        )
+        measured = tracking_data.variables.loc[tracking_data.variables["type"] == "angle"].set_index("name")
+        channels = tracking_data.resolve_angle_names(names, mapping)
+        measured = measured.reindex(channels)["mean"].reset_index(drop=True).dropna()
+        for index, samples in measured.items():
+            values = np.asarray(samples, dtype=float)
+            if len(values) == reference_nodes - 1:
+                reference[:, index] = np.concatenate((values, values[-1:]))
+            else:
+                reference[:, index] = np.interp(
+                    np.linspace(0, 1, reference_nodes), np.linspace(0, 1, len(values)), values
+                )
+    if mirrored:
+        reference = expand_half_cycle(reference, names, negate)
+    curves = {}
+    for index, (name, kind) in enumerate(zip(names, _coordinate_kinds(model, names))):
+        canonical_name = DEFAULT_ANGLE_ALIASES.get(name, name)
+        sign = -1 if canonical_name in ("knee_angle", "knee_angle_r", "knee_angle_l") else 1
+        scale = 1.0 if kind == "trans" else sign * 180.0 / np.pi
+        curves[name] = {
+            "title": name.replace("_", " ").capitalize(),
+            "unit": "m" if kind == "trans" else "deg",
+            "simulation": scale * plotted_q[:, index],
+            "experimental": scale * reference[:, index],
+        }
+    duration = float(meta["dur"] if full_cycle else meta.get("source_dur", meta["dur"]))
+    reference_duration = tracking_data.trial_duration if tracking_data is not None else None
+    return {
+        "x": np.linspace(
+            0, (50.0 if half_reference and not symmetric else 100.0) if segmented else duration, plot_nodes
+        ),
+        "x_label": "Gait cycle (%)" if segmented else "Time (s)",
+        "curves": curves,
+        "selected": selected,
+        "mirrored": mirrored,
+        "time_normalized": bool(
+            not segmented and reference_duration is not None and not np.isclose(reference_duration, duration)
+        ),
+    }
+
+
+class _JointAnglePanel:
+    """Display selectable model coordinate curves in a floating panel.
+
+    Parameters
+    ----------
+    gui : viser.GuiApi
+        GUI used to create the floating corner panel.
+    data : dict
+        Curves and their time or gait-cycle axis from ``prepare_joint_angles``.
+    """
+
+    def __init__(self, gui, data):
+        self.data = data
+        self._plots = []
+        self.panel = gui.add_panel()
+        self.panel.float(x=15, y=-15, width=370, height=min(750, 100 + 170 * len(data["selected"])))
+        with self.panel.add_tab("Coordinates"):
+            gui.add_html(
+                '<span style="color:#2563eb">Simulation</span> · <span style="color:#d97706">Experimental</span>'
+            )
+            if data["mirrored"]:
+                gui.add_markdown("Reference: measured half stride plus its mirrored half.")
+            if data.get("time_normalized"):
+                gui.add_markdown("Experimental timing is normalized to the simulated interval.")
+            for index, name in enumerate(data["selected"]):
+                selector = gui.add_dropdown(f"Plot {index + 1}", options=tuple(data["curves"]), initial_value=name)
+                curve = data["curves"][name]
+                plot = gui.add_uplot(
+                    (data["x"], curve["simulation"], curve["experimental"]),
+                    (
+                        {},
+                        {"label": "Simulation", "stroke": "#2563eb", "points": {"show": False}},
+                        {"label": "Experimental", "stroke": "#d97706", "dash": [5, 3], "points": {"show": False}},
+                    ),
+                    title=curve["title"],
+                    scales={"x": {"time": False, "range": (float(data["x"][0]), float(data["x"][-1]))}},
+                    axes=({"label": data["x_label"], "size": 30}, {"label": curve["unit"], "size": 45}),
+                    legend={"show": False},
+                    cursor={"show": False},
+                    height=120,
+                )
+                self._plots.append((selector, plot))
+                selector.on_update(self._update)
+
+    def _update(self, _event: object) -> None:
+        """Update plot data, titles, and units after a coordinate selection.
+
+        Parameters
+        ----------
+        _event : viser.GuiEvent
+            Event emitted by a coordinate dropdown.
+        """
+        for selector, plot in self._plots:
+            curve = self.data["curves"][selector.value]
+            plot.title = curve["title"]
+            plot.axes = ({"label": self.data["x_label"], "size": 30}, {"label": curve["unit"], "size": 45})
+            plot.data = (self.data["x"], curve["simulation"], curve["experimental"])
 
 
 class Viewer:
@@ -711,6 +924,9 @@ class Viewer:
         reaction force, from the centre of pressure (:func:`foot_forces`), hidden while the foot is unloaded.
     force_scale : float, optional
         Arrow length in metres per body weight. Default 0.4.
+    joint_angles : dict, optional
+        Complete simulated and experimental curves for one gait cycle or trial,
+        as returned by :func:`prepare_joint_angles`.
 
     Notes
     -----
@@ -729,7 +945,8 @@ class Viewer:
     PRESETS = {"side": (0.0, 0.9, 3.5), "front": (3.5, 0.9, 0.0), "top": (0.0, 4.5, 0.01), "iso": (2.5, 1.6, 2.5)}
 
     def __init__(self, model, q, times, meshes=None, port=8080, loop=True, title="biosym",
-                 muscles=None, activation=None, wrench=None, wrench_bodies=None, force_scale=0.4):
+                 muscles=None, activation=None, wrench=None, wrench_bodies=None, force_scale=0.4,
+                 joint_angles=None):
         import viser
 
         self.times = np.asarray(times, dtype=float)
@@ -817,6 +1034,7 @@ class Viewer:
             for client in self.server.get_clients().values():
                 self._aim(client, self._camera.value)
 
+        self._joint_angles = _JointAnglePanel(self.server.gui, joint_angles) if joint_angles is not None else None
         self.show(0)
 
     def _pelvis_drift(self):
@@ -987,7 +1205,8 @@ def model_geometry(model, geometry_dir=None):
 
 
 def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block=True, title="biosym",
-                  settings=None, open_browser=True, force_vectors=True, force_scale=0.4):
+                  settings=None, open_browser=True, force_vectors=True, force_scale=0.4,
+                  tracking_data=None, joint_angles=True):
     """
     Open the viewer on a solved problem.
 
@@ -1014,18 +1233,42 @@ def view_solution(model, solution, cycles=3, geometry_dir=None, port=8080, block
         the panel); skipped silently otherwise. Default True.
     force_scale : float, optional
         Arrow length in metres per body weight. Default 0.4.
+    tracking_data : TrackingData, optional
+        Processed measurements shared with a tracking problem. Saved solutions
+        load the reference from ``settings.tracking_data`` when omitted.
+    joint_angles : bool or str or sequence of str, optional
+        True initially plots hip, knee, and ankle coordinates. A coordinate name
+        or sequence selects other initial plots. Every plot offers all model
+        coordinates and overlays matching IK measurements. False hides the panel.
 
     Returns
     -------
     Viewer
         The viewer when ``block`` is False.
     """
+    if isinstance(solution, (str, Path)):
+        with open(solution, "rb") as stream:
+            saved = pickle.load(stream)
+        solution = saved[0]
+        if settings is None:
+            settings = saved[2]
     q, t, meta = motion_from_solution(solution, model, cycles, settings)
     meshes, muscles = model_geometry(model, geometry_dir)
+    comparisons = None
+    if joint_angles:
+        config = (settings or {}).get("tracking_data")
+        if tracking_data is None and config and config.get("ik_file") is not None:
+            try:
+                tracking_data = TrackingData.from_config(**dict(config)).preprocess(settings["nnodes"])
+            except (OSError, ValueError) as exc:
+                print(f"Joint-angle reference unavailable ({exc}); showing simulated coordinates.")
+        comparisons = prepare_joint_angles(
+            model, q, meta, settings, tracking_data, coordinates=None if joint_angles is True else joint_angles
+        )
     viewer = Viewer(model, q, t, meshes, port=port, title=title, muscles=muscles,
                     activation=meta.get("activation"),
                     wrench=meta.get("wrench") if force_vectors else None, wrench_bodies=meta.get("wrench_bodies"),
-                    force_scale=force_scale)
+                    force_scale=force_scale, joint_angles=comparisons)
     print(f"Viewer at http://localhost:{port}" + ("" if meshes else "  (no geometry found: stick figure)"))
     if open_browser:
         import webbrowser
@@ -1052,6 +1295,8 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--no-browser", action="store_true", help="do not open the viewer in the browser")
     ap.add_argument("--no-force-vectors", action="store_true", help="do not draw the ground reaction force arrows")
+    ap.add_argument("--no-joint-angles", action="store_true", help="hide simulated and experimental joint-angle plots")
+    ap.add_argument("--joint-angles", nargs="+", metavar="COORDINATE", help="model coordinates to plot initially")
     ap.add_argument("--still", help="write a PNG of one frame instead of serving the viewer")
     ap.add_argument("--frame", type=int, default=0, help="frame of --still")
     args = ap.parse_args(argv)
@@ -1069,7 +1314,8 @@ def main(argv=None):
         return
     view_solution(model, saved[0], cycles=args.cycles, geometry_dir=args.geometry,
                   port=args.port, title=Path(args.result).stem, settings=saved[2], open_browser=not args.no_browser,
-                  force_vectors=not args.no_force_vectors)
+                  force_vectors=not args.no_force_vectors,
+                  joint_angles=False if args.no_joint_angles else (args.joint_angles or True))
 
 
 if __name__ == "__main__":

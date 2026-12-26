@@ -4,21 +4,31 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from biosym.utils.useful_functions import rotation_matrix_xyz
 from biosym.utils.segment_gait_cycles import (
     build_half_gait_segments,
     detect_heel_strikes_from_grf,
     read_tracking_objective_files,
 )
+from biosym.utils.useful_functions import rotation_matrix_xyz
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 _AXIS_DIRECTIONS = {
     "X": (1.0, 0.0, 0.0),
     "Y": (0.0, 1.0, 0.0),
     "Z": (0.0, 0.0, 1.0),
+}
+
+DEFAULT_ANGLE_ALIASES = {
+    f"{joint}_{side}": f"{channel}_{side}"
+    for joint, channel in (("hip", "hip_flexion"), ("knee", "knee_angle"), ("ankle", "ankle_angle"))
+    for side in ("r", "l")
 }
 
 
@@ -91,7 +101,7 @@ class TrackingData:
         grf_frame: str = "global",
         ik_frame: str = "global",
         treadmill_speed: float | None = None,
-    ) -> "TrackingData":
+    ) -> TrackingData:
         """
         Load marker, GRF, and IK files into a shared scalar-signal table.
 
@@ -288,7 +298,33 @@ class TrackingData:
             )
         return lengths[0]
 
-    def extract_data(self, data_type: str, names=None) -> "TrackingData": 
+    def resolve_angle_names(
+        self, coordinates: Sequence[str], angle_mapping: Mapping[str, str] | None = None
+    ) -> list[str]:
+        """Resolve model coordinates to experimental IK channel names.
+
+        Parameters
+        ----------
+        coordinates : sequence of str
+            Model coordinate names, with or without the ``q_`` prefix.
+        angle_mapping : dict of str to str or None
+            Explicit coordinate-to-channel overrides. Exact channel names take
+            precedence over the default hip, knee, and ankle aliases.
+
+        Returns
+        -------
+        list of str
+            Channel names in coordinate order. Missing channels retain their
+            resolved names so callers can require or omit their measurements.
+        """
+        available = set(self.variables.loc[self.variables["type"] == "angle", "name"])
+        overrides = {str(name).removeprefix("q_"): str(source) for name, source in (angle_mapping or {}).items()}
+        names = [str(name).removeprefix("q_") for name in coordinates]
+        return [
+            overrides.get(name, name if name in available else DEFAULT_ANGLE_ALIASES.get(name, name)) for name in names
+        ]
+
+    def extract_data(self, data_type: str, names=None) -> TrackingData:
         """
         Return an independent subset matching a type and ordered names.
 
@@ -336,7 +372,7 @@ class TrackingData:
         result.trial_duration = self.trial_duration
         return result
 
-    def preprocess(self, n_nodes: int) -> "TrackingData":
+    def preprocess(self, n_nodes: int) -> TrackingData:
         """
         Return gait-normalized mean and variance trajectories.
 
@@ -344,6 +380,7 @@ class TrackingData:
         ----------
         n_nodes : int
             Number of samples in every processed trajectory.
+
         Returns
         -------
         TrackingData
@@ -444,8 +481,59 @@ class TrackingData:
         return result
 
     def model_grf_indices(self, selected_names, model_names) -> tuple[int, ...]:
-        """Map selected OpenSim GRF channels to model external-force indices."""
-        indices = []
+        """Map experimental GRF channels to single model force indices.
+
+        Parameters
+        ----------
+        selected_names : sequence of str
+            Experimental force-vector channel names.
+        model_names : sequence of str
+            Model external-force component names.
+
+        Returns
+        -------
+        tuple of int
+            One index per selected channel, in selection order.
+
+        Raises
+        ------
+        ValueError
+            If a channel has no unique matching model force.
+        """
+        return tuple(group[0] for group in self.model_grf_groups(selected_names, model_names))
+
+    def model_grf_groups(self, selected_names, model_names, foot_bodies=None) -> tuple[tuple[int, ...], ...]:
+        """Map experimental GRF channels to model force component groups.
+
+        Parameters
+        ----------
+        selected_names : sequence of str
+            Experimental force-vector channel names.
+        model_names : sequence of str
+            Model external-force component names.
+        foot_bodies : sequence of str or None
+            Explicit model body names to sum for each side. Each must end in
+            ``_r`` or ``_l``. If omitted, require a unique match for each side.
+
+        Returns
+        -------
+        tuple of tuple of int
+            Model indices for each selected channel, in selection order.
+
+        Raises
+        ------
+        ValueError
+            If a channel or selected body lacks a unique matching component.
+        """
+        bodies = None if foot_bodies is None else [str(body).lower() for body in foot_bodies]
+        if bodies is not None and (
+            not bodies
+            or len(set(bodies)) != len(bodies)
+            or any(not body.endswith(("_r", "_l")) for body in bodies)
+        ):
+            raise ValueError("foot_bodies must contain distinct body names ending in '_r' or '_l'.")
+        model_names_lower = [str(name).lower() for name in model_names]
+        groups = []
         for channel in selected_names:
             axis = self._grf_axis(channel)
             if axis is None:
@@ -459,16 +547,29 @@ class TrackingData:
                     f"Cannot infer the foot for GRF channel '{channel}' from "
                     f"'{self.grf_channel_left}' and '{self.grf_channel_right}'."
                 )
-            candidates = [
-                index for index, name in enumerate(model_names) if str(name).lower().endswith(f"_{side}_{axis.lower()}")
-            ]
-            if len(candidates) != 1:
-                raise ValueError(
-                    f"GRF channel '{channel}' requires exactly one model force ending "
-                    f"in '_{side}_{axis.lower()}', found {len(candidates)}."
-                )
-            indices.append(candidates[0])
-        return tuple(indices)
+            if bodies is None:
+                candidates = [i for i, name in enumerate(model_names_lower) if name.endswith(f"_{side}_{axis.lower()}")]
+                if len(candidates) != 1:
+                    raise ValueError(
+                        f"GRF channel '{channel}' requires exactly one model force ending "
+                        f"in '_{side}_{axis.lower()}', found {len(candidates)}."
+                    )
+            else:
+                selected_bodies = [body for body in bodies if body.endswith(f"_{side}")]
+                if not selected_bodies:
+                    raise ValueError(f"foot_bodies has no body for GRF channel '{channel}'.")
+                candidates = []
+                for body in selected_bodies:
+                    force_name = f"f_{body}_{axis.lower()}"
+                    matches = [i for i, name in enumerate(model_names_lower) if name == force_name]
+                    if len(matches) != 1:
+                        raise ValueError(
+                            f"Foot body '{body}' requires exactly one model force "
+                            f"'{force_name}', found {len(matches)}."
+                        )
+                    candidates.append(matches[0])
+            groups.append(tuple(candidates))
+        return tuple(groups)
 
     @staticmethod
     def _same_grf_family(channel, reference):

@@ -1,4 +1,3 @@
-
 import jax.numpy as jnp
 import numpy as np
 
@@ -48,7 +47,7 @@ class SpringDamper(BaseContact):
         self.eps_depth = float(eps_depth)
         self.v_reg = float(v_reg)
         self.grad_bias = float(grad_bias)
-        self.k_eff = self.k        # set for real in process_eom (body-weight scaled)
+        self.k_eff = self.k  # set for real in process_eom (body-weight scaled)
 
     # ------------------------------------------------------------------
     # States / constants: all parameters hardcoded.
@@ -78,7 +77,7 @@ class SpringDamper(BaseContact):
         vt = pen["tangential_velocity"]
 
         # Smooth positive depth: ~x when penetrating, ~0 when clear.
-        x_pos = 0.5 * (jnp.sqrt(x ** 2 + self.eps_depth ** 2) + x)
+        x_pos = 0.5 * (jnp.sqrt(x**2 + self.eps_depth**2) + x)
 
         # Linear elastic term with linear (velocity-proportional) damping,
         # plus a small bias linear in raw (unsmoothed) depth so a nonzero
@@ -89,7 +88,7 @@ class SpringDamper(BaseContact):
 
         # Smoothed single-coefficient Coulomb friction.
         v_s_sq = jnp.sum(vt * vt, axis=1)
-        force_friction = -self.mu * f_n[:, None] * vt / jnp.sqrt(v_s_sq + self.v_reg ** 2)[:, None]
+        force_friction = -self.mu * f_n[:, None] * vt / jnp.sqrt(v_s_sq + self.v_reg**2)[:, None]
 
         return force_normal + force_friction
 
@@ -113,9 +112,31 @@ class SpringDamper(BaseContact):
         pass
 
     # ------------------------------------------------------------------
-    # Basic visualization: each contribution's point + force arrow.
+    # Visualization: contact points, force arrows, and body connections.
     # ------------------------------------------------------------------
     def plot(self, states, model, mode, ax, **kwargs):
+        """Draw contact points, forces, and connections to their parent bodies.
+
+        Parameters
+        ----------
+        states : States or SimState
+            State sequence retained during initialization for frame updates.
+        model : BiosymModel
+            Model providing constants and body forward kinematics.
+        mode : {"init", "update"}
+            Create artists or update the retained artists.
+        ax : matplotlib.axes.Axes
+            Axes used for the contact drawing.
+        **kwargs
+            Display case, retained axes, frame index, slope angle, and optional
+            force scale, as supplied by the stick-figure renderer.
+
+        Returns
+        -------
+        tuple of lists or None
+            Point, force, body-connection, and contact-connection artists during
+            initialization. Updates modify those artists in place.
+        """
         # Scale so that a one-body-weight force draws an arrow of a fixed
         # fraction of the model's size. A fixed metres-per-newton factor is
         # tuned to one animal and useless on another: 1e-3 gives a human a
@@ -124,8 +145,7 @@ class SpringDamper(BaseContact):
         if factor is None:
             g_mag = float(np.abs(model.default_constants.g).max())
             body_weight = float(np.sum(model.default_constants.mass) * g_mag)
-            span = max(ax.get_xlim()[1] - ax.get_xlim()[0],
-                       ax.get_ylim()[1] - ax.get_ylim()[0])
+            span = max(ax.get_xlim()[1] - ax.get_xlim()[0], ax.get_ylim()[1] - ax.get_ylim()[0])
             factor = (0.25 * span / body_weight) if body_weight > 0 else 1e-3
         case = kwargs.get("case", "3D")
         non_zero_axes = kwargs.get("non_zero_axes", [0, 1])
@@ -145,10 +165,11 @@ class SpringDamper(BaseContact):
         c = self._plot_constants
         s_frame = s[frame] if np.asarray(s.q).ndim > 1 else s
 
-        s_flat = s_frame.filter('model').flatten()
-        c_flat = c.filter('model').flatten()
+        s_flat = s_frame.filter("model").flatten()
+        c_flat = c.filter("model").flatten()
         positions = self._to_plot_frame(self.pos_fn(*s_flat, *c_flat))
         forces = self._to_plot_frame(self.force_fn(*s_flat, *c_flat))
+        body_positions = self._to_plot_frame(np.asarray(model.run["FK"](s_frame, c))[self._contrib_fk_idx])
 
         if mode == "init":
             self._plot_markers, self._plot_force_lines = [], []
@@ -157,18 +178,55 @@ class SpringDamper(BaseContact):
                 if case == "2D":
                     a0, a1 = non_zero_axes
                     (m,) = ax.plot([positions[i, a0]], [positions[i, a1]], c="k", marker="o")
-                    (fl,) = ax.plot([positions[i, a0], tip[a0]],
-                                    [positions[i, a1], tip[a1]], c="darkgreen")
+                    (fl,) = ax.plot([positions[i, a0], tip[a0]], [positions[i, a1], tip[a1]], c="darkgreen")
                 else:
-                    (m,) = ax.plot([positions[i, 0]], [positions[i, 1]], [positions[i, 2]],
-                                   c="k", marker="o")
-                    (fl,) = ax.plot([positions[i, 0], tip[0]],
-                                    [positions[i, 1], tip[1]],
-                                    [positions[i, 2], tip[2]], c="darkgreen")
+                    (m,) = ax.plot([positions[i, 0]], [positions[i, 1]], [positions[i, 2]], c="k", marker="o")
+                    (fl,) = ax.plot(
+                        [positions[i, 0], tip[0]], [positions[i, 1], tip[1]], [positions[i, 2], tip[2]], c="darkgreen"
+                    )
                 self._plot_markers.append(m)
                 self._plot_force_lines.append(fl)
+
+            # Connect each contact point to its parent body's origin.
+            self._plot_body_lines = []
+            for i in range(positions.shape[0]):
+                if case == "2D":
+                    a0, a1 = non_zero_axes
+                    (bl,) = ax.plot(
+                        [body_positions[i, a0], positions[i, a0]], [body_positions[i, a1], positions[i, a1]], c="k"
+                    )
+                else:
+                    (bl,) = ax.plot(
+                        [body_positions[i, 0], positions[i, 0]],
+                        [body_positions[i, 1], positions[i, 1]],
+                        [body_positions[i, 2], positions[i, 2]],
+                        c="k",
+                    )
+                self._plot_body_lines.append(bl)
+
+            # Connect contact points on the same body, including heel and toe.
+            self._plot_cp_lines, self._cp_line_pairs = [], []
+            for i in range(positions.shape[0]):
+                for j in range(i + 1, positions.shape[0]):
+                    if self._contrib_body_slot[i] != self._contrib_body_slot[j]:
+                        continue
+                    if case == "2D":
+                        a0, a1 = non_zero_axes
+                        (cl,) = ax.plot(
+                            [positions[i, a0], positions[j, a0]], [positions[i, a1], positions[j, a1]], c="k"
+                        )
+                    else:
+                        (cl,) = ax.plot(
+                            [positions[i, 0], positions[j, 0]],
+                            [positions[i, 1], positions[j, 1]],
+                            [positions[i, 2], positions[j, 2]],
+                            c="k",
+                        )
+                    self._plot_cp_lines.append(cl)
+                    self._cp_line_pairs.append((i, j))
+
             self._plot_ground(ax, case, non_zero_axes)
-            return self._plot_markers, self._plot_force_lines
+            return self._plot_markers, self._plot_force_lines, self._plot_body_lines, self._plot_cp_lines
 
         if mode == "update":
             for i, (m, fl) in enumerate(zip(self._plot_markers, self._plot_force_lines)):
@@ -182,6 +240,22 @@ class SpringDamper(BaseContact):
                     m.set_3d_properties(positions[i, 2])
                     fl.set_data([positions[i, 0], tip[0]], [positions[i, 1], tip[1]])
                     fl.set_3d_properties([positions[i, 2], tip[2]])
+
+            for i, bl in enumerate(self._plot_body_lines):
+                if case == "2D":
+                    a0, a1 = non_zero_axes
+                    bl.set_data([body_positions[i, a0], positions[i, a0]], [body_positions[i, a1], positions[i, a1]])
+                else:
+                    bl.set_data([body_positions[i, 0], positions[i, 0]], [body_positions[i, 1], positions[i, 1]])
+                    bl.set_3d_properties([body_positions[i, 2], positions[i, 2]])
+
+            for cl, (i, j) in zip(self._plot_cp_lines, self._cp_line_pairs):
+                if case == "2D":
+                    a0, a1 = non_zero_axes
+                    cl.set_data([positions[i, a0], positions[j, a0]], [positions[i, a1], positions[j, a1]])
+                else:
+                    cl.set_data([positions[i, 0], positions[j, 0]], [positions[i, 1], positions[j, 1]])
+                    cl.set_3d_properties([positions[i, 2], positions[j, 2]])
             return
 
         raise ValueError("Invalid mode. Must be 'init' or 'update'.")

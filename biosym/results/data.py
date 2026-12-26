@@ -168,7 +168,7 @@ def collect(ocp, solution, title=None, track_bodies=None, osim_file=None,
                 if k in info and _scalar(info[k]) is not None}
     d.settings = settings
     d.solver_settings = dict(settings.get("settings", {}) or {})
-    d.n_variables = safe(lambda: int(len(ocp.x0)))
+    d.n_variables = safe(lambda: len(ocp.x0))
     d.n_constraints = safe(lambda: int(ocp.constraints.ncon))
 
     # ------------------------------------------------------------ grid
@@ -426,15 +426,29 @@ def _guess_osim(model):
 
 
 def _coordinate_kinds(model, names):
-    """'rot' or 'trans' per coordinate."""
+    """Classify coordinates by named joints, then by translation suffixes.
+
+    Parameters
+    ----------
+    model : BiosymModel
+        Model containing named joint definitions.
+    names : sequence of str
+        Coordinate names, with optional ``q_`` prefixes.
+
+    Returns
+    -------
+    list of str
+        ``rot`` or ``trans`` in the requested coordinate order.
+    """
     joints = safe(lambda: model.dicts["joints"], []) or []
-    if len(joints) == len(names):
-        kinds = []
-        for j in joints:
-            t = str(j.get("type", "")).lower()
-            kinds.append("trans" if t in ("slide", "prismatic", "translational") else "rot")
-        return kinds
-    return ["trans" if n.endswith(TRANSLATION_SUFFIXES) else "rot" for n in names]
+    types = {str(j.get("name", "")).removeprefix("q_"): str(j.get("type", "")).lower() for j in joints}
+    return [
+        "trans"
+        if types.get(str(name).removeprefix("q_"), "slide" if name.endswith(TRANSLATION_SUFFIXES) else "hinge")
+        in ("slide", "prismatic", "translational")
+        else "rot"
+        for name in names
+    ]
 
 
 def _fill_states(model, states):
@@ -532,7 +546,8 @@ def _raw_states(model, states, n):
 def _collect_muscle_forces(d, model, states):
     """Fiber and tendon force per muscle from the actuator model's own
     muscle_equations(states, constants, model) -> (f_ce, f_see, f_pee),
-    when it has one (Hill-type muscle models). Forces in N, per node."""
+    when it has one (Hill-type muscle models). Forces in N, per node.
+    """
     acts = getattr(model, "actuators", None) or getattr(model, "actuator_model", None)
     fn = getattr(acts, "muscle_equations", None)
     if not callable(fn):
@@ -804,7 +819,8 @@ def _has_periodicity(ocp):
 
 def _dynamics_step(Q, Qd):
     """Median of (q[k]-q[k-1]) / qd[k] over well-conditioned entries: the
-    backward-Euler step the solution satisfies, or None."""
+    backward-Euler step the solution satisfies, or None.
+    """
     if Q is None or Qd is None or Q.shape[0] < 2:
         return None
     dq, v = np.diff(Q, axis=0), Qd[1:]

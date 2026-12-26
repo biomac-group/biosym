@@ -28,7 +28,7 @@ class Objective(BaseObjective):
             Objective settings. Must include ``nnodes``.
         **kwargs
             GRF tracking options, including ``grfs``, shared ``tracking_data``,
-            and ``2d``.
+            ``2d``, and optional ``foot_bodies`` for summing forces on each foot.
         """
         self.model = model
         self.settings = settings
@@ -72,12 +72,13 @@ class Objective(BaseObjective):
             grf_mean[:, z_indices] = 0.0
             grf_var[:, z_indices] = 1e-4
 
-        self.grf_indices = tracking_data.model_grf_indices(
+        self.grf_groups = tracking_data.model_grf_groups(
             selected_grfs,
             self.model.ext_forces.names,
+            foot_bodies=kwargs.get("foot_bodies"),
         )
 
-        self.n_grfs = len(self.grf_indices)
+        self.n_grfs = len(self.grf_groups)
         self.norm_factor = self.n_nodes * self.n_grfs
         variance_floor = float(kwargs.get("grf_variance_floor", kwargs.get("variance_floor", 1e-3)))
         self.grf_exp = jnp.asarray(grf_mean)
@@ -98,7 +99,7 @@ class Objective(BaseObjective):
             "required_variables": {"states": ["model"], "constants": ["model"]},
             "n_nodes": self.n_nodes,
             "n_grfs": self.n_grfs,
-            "grf_indices": self.grf_indices,
+            "grf_groups": self.grf_groups,
             "norm_factor": self.norm_factor,
         }
 
@@ -139,7 +140,7 @@ def objfun(states, globals_, model, settings, info):
     settings : dict
         Experimental force means, variances, and fixed model constants.
     info : dict
-        Number of tracking nodes and model force indices in selection order.
+        Number of tracking nodes and model force groups in selection order.
 
     Returns
     -------
@@ -155,7 +156,10 @@ def objfun(states, globals_, model, settings, info):
     filled = jax.vmap(calc_forces, in_axes=(0, None, None))(
         states[: info["n_nodes"]], model, settings["constants"]
     )
-    grf_sim = filled.ext_forces[:, jnp.asarray(info["grf_indices"])]
+    grf_sim = jnp.stack(
+        [filled.ext_forces[:, jnp.asarray(group)].sum(axis=1) for group in info["grf_groups"]],
+        axis=1,
+    )
 
     # Weighted squared error
     error = (grf_sim - grf_exp) ** 2 / grf_var

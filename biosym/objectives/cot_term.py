@@ -22,6 +22,34 @@ def _find_muscle_member(model):
     raise ValueError("cot_term: the model has no Hill-type muscles.")
 
 
+def _replace_fractions(fractions, names, changed):
+    """
+    Replace the fast-twitch fraction of single muscles.
+
+    Parameters
+    ----------
+    fractions : jax.Array
+        One fraction per muscle.
+    names : list of str
+        Muscle names, with or without a ``_r`` / ``_l`` suffix.
+    changed : dict
+        New fractions by muscle name without the suffix.
+
+    Returns
+    -------
+    jax.Array
+        The fractions with the changed values. Raises ``KeyError`` for a name the model does not have and ``ValueError`` for
+        a fraction outside [0, 1].
+    """
+    stems = [n[:-2] if n.endswith(("_r", "_l")) else n for n in names]
+    unknown = sorted(set(changed) - set(stems))
+    if unknown:
+        raise KeyError(f"cot_term: no muscle named {unknown} (fast_twitch_by_muscle, names without _r/_l).")
+    if not all(0.0 <= float(v) <= 1.0 for v in changed.values()):
+        raise ValueError("cot_term: fast-twitch fractions must lie in [0, 1].")
+    return jnp.asarray([float(changed.get(s, f)) for s, f in zip(stems, fractions.tolist(), strict=True)], dtype=fractions.dtype)
+
+
 class Objective(BaseObjective):
     """
     Cost of transport from the smooth Bhargava model (``bhargavaact``; the module docstring of
@@ -30,13 +58,16 @@ class Objective(BaseObjective):
 
     ``CoT = ((mean_t sum_m Edot_m) / m + 1 W/kg) / (speed * g)``, the objective
     being ``log(CoT)`` (``exponent: log``) or ``CoT ** exponent``. The +1 W/kg is
-    the basal rate of the BioMAC toolbox. Fibre velocity is the forward
-    difference of the normalised fibre length between nodes, as in the toolbox.
+    the basal rate of the BioMAC toolbox. Fibre velocity is the backward
+    difference of the normalised fibre length between nodes, evaluated with the
+    muscle state at the end of the interval, as in the muscle equations of the
+    dynamics constraint. (The toolbox and biosym up to 0.2.2 take the state at
+    the start of the interval, a forward difference.)
 
     Inputs follow ``getMetabolicRate_pernode`` of the toolbox, not biosym's native
     muscle variables: the toolbox passes the contractile-element length *along the
     tendon* ``s`` (``Lce = sqrt(s^2 + sin(alpha0)^2)``, ``s = Lce`` for
-    ``alpha0 < 0.01``) and its forward difference ``sdot``, and the
+    ``alpha0 < 0.01``) and its difference ``sdot``, and the
     contractile-element force ``Fmax (a F1 F2 cos(alpha) + 0.001 sdot)``. A periodic
     problem is evaluated over all ``nnodes_dur - 1`` intervals, the last one ending
     on the wrap node, with ``h = dur / (nnodes_dur - 1)``.
@@ -45,7 +76,7 @@ class Objective(BaseObjective):
     model (the contractile-element force-length width is read from it). A
     rigid-tendon `MujocoMuscle` has no fibre-length state: its ``get_lce`` gives
     the fibre length and velocity from ``q`` and ``qd`` (analytic velocity, at the
-    start of each interval), the force is its active force ``fmax a FL FV``, and
+    end of each interval), the force is its active force ``fmax a FL FV``, and
     ``gamma`` is matched to MuJoCo's force-length curve (see its module docstring).
 
     Parameters
@@ -59,8 +90,13 @@ class Objective(BaseObjective):
     lengthening_heat : bool, optional
         ``False`` drops the lengthening term of the Bhargava shortening-lengthening heat, so lengthening is free and earns
         no heat (see `metabolics.bhargava_act_rate`, whose heat is corrected against the toolbox's). Default True.
+    epsilon_work : float, optional
+        Smoothing of the work term of the Bhargava rate alone, in W (see `metabolics.bhargava_act_rate`). Default: ``epsilon``.
     fast_twitch : float, optional
         Fast-twitch fibre fraction of every muscle, replacing the toolbox's per-muscle table. Default: the table.
+    fast_twitch_by_muscle : dict, optional
+        Fast-twitch fibre fraction of single muscles, for example ``{soleus: 0.27}``. Names are given without ``_r`` / ``_l`` and
+        change both sides; the other muscles keep their value. Not together with ``fast_twitch``.
     """
 
     def __init__(self, model, settings, **kwargs):
@@ -69,6 +105,7 @@ class Objective(BaseObjective):
         # All node blocks of the problem; one more than nnodes when periodic (the wrap node).
         self.n_nodes = int(settings.get("nnodes_dur", settings["nnodes"]))
         self.epsilon = float(kwargs.get("epsilon", 1e-3))
+        self.epsilon_work = self.epsilon if kwargs.get("epsilon_work") is None else float(kwargs["epsilon_work"])
         self.metabolic_model = kwargs.get("metabolic_model", "bhargavaact")
         if self.metabolic_model not in ("bhargavaact", "umberger"):
             raise ValueError("cot_term: metabolic_model must be 'bhargavaact' or 'umberger'.")
@@ -91,6 +128,10 @@ class Objective(BaseObjective):
             self.FT = jnp.asarray(metabolics.fast_twitch_fractions(member.names), dtype=float)
         if kwargs.get("fast_twitch") is not None:
             self.FT = jnp.full_like(self.FT, float(kwargs["fast_twitch"]))
+        if kwargs.get("fast_twitch_by_muscle"):
+            if kwargs.get("fast_twitch") is not None:
+                raise ValueError("cot_term: give fast_twitch or fast_twitch_by_muscle, not both.")
+            self.FT = _replace_fractions(self.FT, member.names, kwargs["fast_twitch_by_muscle"])
         self.lengthening_heat = bool(kwargs.get("lengthening_heat", True))
         alpha0 = jnp.asarray(mc["alpha0"]).reshape(-1)
         self.sin_a0 = jnp.sin(alpha0)
@@ -116,6 +157,7 @@ class Objective(BaseObjective):
             "mass": self.mass,
             "gravity": self.gravity,
             "epsilon": self.epsilon,
+            "epsilon_work": self.epsilon_work,
             "rigid_tendon": self.rigid_tendon,
             "metabolic_model": self.metabolic_model,
             "lengthening_heat": self.lengthening_heat,
@@ -164,22 +206,22 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     act_states = st.actuator_model[:, s0:s1]
     act = act_states[:, a_idx]
 
-    cur = st[:n - 1]
-    cur = cur.replace(actuator_model=act_states[:n - 1])
+    cur = st[1:n]                                                 # end node of every interval (backward Euler)
+    cur = cur.replace(actuator_model=act_states[1:n])
     consts = settings["constants"]
     consts = consts.replace(actuator_model=consts.actuator_model[..., c0:c1])
     if info["rigid_tendon"]:
         # no fibre-length state: length and velocity from q, qd; contractile force = active force (no passive part)
         lce_nodes, lce_dot_nodes = member.get_lce(cur)
-        s, s_dot = lce_nodes.T, lce_dot_nodes.T                   # (intervals, muscles); no pennation
+        s_end, s_dot = lce_nodes.T, lce_dot_nodes.T               # (intervals, muscles); no pennation
         F_ce = member.muscle_equations(cur, None, consts, model)[0].T
-        s = jnp.concatenate([s, s[-1:]])                          # padded: the energy model reads s[:-1]
     else:
         lce = act_states[:, lce_idx]
         # The toolbox's muscle state s: contraction length along the tendon.
         s = jnp.where(penn, jnp.sqrt(jnp.maximum(lce**2 - sin_a0**2, 0.0)), lce)
-        s_dot = (s[1:] - s[:-1]) / h                              # forward difference, as statesd
-        cos_p = jnp.where(penn, s[:-1] / lce[:-1], 1.0)
+        s_dot = (s[1:] - s[:-1]) / h                              # backward difference, as in the dynamics
+        s_end = s[1:]
+        cos_p = jnp.where(penn, s_end / lce[1:], 1.0)
         lce_dot = s_dot * cos_p                                   # gait3d.c: Lcedot = sdot * cosp
         F_bio = member.muscle_equations(cur, lce_dot, consts, model)[0].T   # (nodes, muscles)
         # biosym: Fmax (a F1 F2 + 0.001 Lcedot) cos(alpha); the toolbox's forceCE: Fmax (a F1 F2 cos(alpha) + 0.001 sdot)
@@ -188,11 +230,12 @@ def objfun(states, globals_, model, settings, info, member, mc, idx):
     if info["metabolic_model"] == "umberger":
         # post-processing model of the toolbox (not smooth): needs the excitation state and vmax
         edot = metabolics.umberger_rate(
-            F_ce, act_states[:-1, e_idx], act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, vmax
+            F_ce, act_states[1:, e_idx], act[1:], s_end, s_dot, fmax, lceopt, FT, width, vmax
         )
     else:
         edot = metabolics.bhargava_act_rate(
-            F_ce, act[:-1], s[:-1], s_dot, fmax, lceopt, FT, width, info["epsilon"], lengthening_heat=info["lengthening_heat"]
+            F_ce, act[1:], s_end, s_dot, fmax, lceopt, FT, width, info["epsilon"], lengthening_heat=info["lengthening_heat"],
+            epsilon_work=info.get("epsilon_work")
         )
     rate = jnp.sum(jnp.mean(edot, axis=0)) / info["mass"]
     speed = jnp.linalg.norm(jnp.ravel(globals_.speed))

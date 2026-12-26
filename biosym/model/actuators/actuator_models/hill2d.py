@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from biosym.model.actuators.base_actuator import BaseActuator
+from biosym.utils.plotting import slope_to_global
 
 
 class Hill2d(BaseActuator):
@@ -359,8 +360,14 @@ class Hill2d(BaseActuator):
 
                 # Create waypoint in insertion body reference frame
                 waypoint_sym = Point(f"muscle_{i}_waypoint")
+                # Moment arms change sign with the coordinate axis. Their
+                # displayed physical offset must keep the same direction.
+                axis = joint_info["axis"]
+                axis_vector = (
+                    axis[0] * insertion_frame.x + axis[1] * insertion_frame.y + axis[2] * insertion_frame.z
+                )
                 waypoint_sym.set_pos(
-                    insertion_origin, insertion_frame.x * moment_arm + insertion_frame.y * 0 + insertion_frame.z * 0
+                    insertion_origin, insertion_frame.y.cross(axis_vector) * moment_arm
                 )
 
                 # Convert to global position vector
@@ -1101,9 +1108,10 @@ class Hill2d(BaseActuator):
 
     def plot(self, states, model, mode, ax, **kwargs):
         """
-        Plots the muscles in the model using precomputed EOM muscle geometry.
-        Each muscle is drawn following its anatomically correct path with color
-        indicating activation level: blue (unused) to red (fully activated).
+        Plot schematic muscle paths from body origins and signed moment arms.
+
+        Path offsets reflect the configured joint moment arms. Colors range
+        from gray at zero activation to red at full activation.
 
         Parameters
         ----------
@@ -1121,9 +1129,11 @@ class Hill2d(BaseActuator):
             - non_zero_axes : list, required for 2D case
             - frame : int, required for update mode
             - plot_objects : tuple, required for update mode
+            - slope_deg : float, model-to-global display rotation in degrees
         """
         import matplotlib.colors as mcolors
 
+        slope_deg = kwargs.get("slope_deg", getattr(model, "slope_deg", None))
         if "case" in kwargs:
             case = kwargs["case"]
             if case not in ["2D", "3D"]:
@@ -1225,7 +1235,7 @@ class Hill2d(BaseActuator):
                     and len(self.muscle_paths_all_frames[0]) > i
                     and self.muscle_paths_all_frames[0][i] is not None
                 ):
-                    muscle_path = self.muscle_paths_all_frames[0][i]
+                    muscle_path = slope_to_global(self.muscle_paths_all_frames[0][i], slope_deg)
 
                     if case == "2D":
                         (l,) = ax.plot(
@@ -1279,7 +1289,7 @@ class Hill2d(BaseActuator):
                     and len(self.muscle_paths_all_frames[frame]) > i
                     and self.muscle_paths_all_frames[frame][i] is not None
                 ):
-                    muscle_path = self.muscle_paths_all_frames[frame][i]
+                    muscle_path = slope_to_global(self.muscle_paths_all_frames[frame][i], slope_deg)
 
                     if case == "2D":
                         line.set_data(muscle_path[:, non_zero_axes[0]], muscle_path[:, non_zero_axes[1]])
