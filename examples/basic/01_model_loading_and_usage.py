@@ -38,7 +38,7 @@ os.chdir(current_dir)
 model_file = os.path.join(current_dir, "tests", "models", "pendulum.xml")
 print("Loading pendulum model...")
 start_time = time.time()
-model = load_model(model_file, force_rebuild=True)
+model = load_model(model_file, force_rebuild=True, compile_eom=True)  # symbolic equations: model.run["kane"]
 load_time = time.time() - start_time
 
 print(f"Model loaded in {load_time:.3f} seconds")

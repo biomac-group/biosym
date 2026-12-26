@@ -11,8 +11,8 @@ class Objective(cot_term.Objective):
     Mass-specific metabolic cost per distance, ``g * CoT = ((mean_t sum_m Edot_m) / m + 1 W/kg) / speed`` in J/(kg m): the
     cost of transport of `cot_term` without the division by gravity, and without the logarithm or exponent.
 
-    It takes the same options as `cot_term` (``epsilon``, ``epsilon_work``, ``metabolic_model``, ``lengthening_heat``, ``fast_twitch``) and
-    has the same requirements: a periodic problem with a ``speed`` global and a Hill-type muscle model. ``exponent`` is
+    It takes the same options as `cot_term` (``epsilon``, ``epsilon_work``, ``metabolic_model``, ``lengthening_heat``, ``fast_twitch``,
+    ``fast_twitch_by_muscle``) and has the same requirements: a periodic problem with a ``speed`` global and a Hill-type muscle model. ``exponent`` is
     fixed to 1.
     """
 

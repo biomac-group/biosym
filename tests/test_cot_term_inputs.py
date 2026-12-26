@@ -1,4 +1,4 @@
-"""cot_term feeds the Bhargava function the toolbox's inputs (s, sdot, forceCE), not biosym's native ones."""
+"""cot_term feeds the Bhargava function the toolbox's quantities (s, sdot, forceCE) at each interval's end node."""
 
 from types import SimpleNamespace
 
@@ -60,16 +60,16 @@ def test_inputs_are_the_toolbox_ones():
         (np.array([0, 1]), np.array([2, 3]), None),
     )
 
-    # Independent computation of what the toolbox passes.
+    # Independent computation: the toolbox's quantities, state at the end of the interval (backward Euler).
     h = dur / (n - 1)
     s = np.where(penn, np.sqrt(np.maximum(lce**2 - sin_a0**2, 0)), lce)
     sdot = (s[1:] - s[:-1]) / h
-    cosp = np.where(penn, s[:-1] / lce[:-1], 1.0)
+    cosp = np.where(penn, s[1:] / lce[1:], 1.0)
     lcedot = sdot * cosp
-    f1 = np.exp(-((lce[:-1] - 1) ** 2) / 0.5)
-    cosa = np.sqrt(1 - (sin_a0 / np.maximum(lce[:-1], 0.2)) ** 2)
-    force_ce = fmax * (act[:-1] * f1 * (1 + 0.2 * lcedot) * cosp + 1e-3 * sdot)   # a F1 F2 cos(alpha) + 0.001 sdot
-    edot = np.asarray(metabolics.bhargava_act_rate(force_ce, act[:-1], s[:-1], sdot, fmax, lopt, ft, width, eps))
+    f1 = np.exp(-((lce[1:] - 1) ** 2) / 0.5)
+    cosa = np.sqrt(1 - (sin_a0 / np.maximum(lce[1:], 0.2)) ** 2)
+    force_ce = fmax * (act[1:] * f1 * (1 + 0.2 * lcedot) * cosp + 1e-3 * sdot)   # a F1 F2 cos(alpha) + 0.001 sdot
+    edot = np.asarray(metabolics.bhargava_act_rate(force_ce, act[1:], s[1:], sdot, fmax, lopt, ft, width, eps))
     rate = edot.mean(0).sum() / mass
     expected = np.log((rate + 1) / 1.3 / 9.81)
     np.testing.assert_allclose(float(got), expected, rtol=1e-10)

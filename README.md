@@ -128,7 +128,7 @@ If you use biosym in academic work, please cite it as software:
   title = {biosym: A Python toolbox for biomechanical movement simulation and optimal control},
   author = {Markus Gambietz and Theodoros Balougias and Asghar Mahmoudi and Yipeng Zhang and Anne D. Koelewijn},
   year = {2026},
-  version = {0.2.2},
+  version = {0.2.3},
   url = {https://github.com/biomac-group/biosym}
 }
 ```

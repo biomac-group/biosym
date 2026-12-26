@@ -1984,7 +1984,9 @@ def load_model(
     filename also encodes compile_eom/fit_muscle_paths (not just the file-content
     hash from BiosymModel._get_hash(), which is agnostic to these flags), so
     switching either flag for the same model file can never silently return a
-    cached model built with the other flag's value.
+    cached model built with the other flag's value. It also holds the JAX
+    version, because the pickled functions contain code of the JAX release
+    that built them.
     """
     model_file = os.path.abspath(os.path.expanduser(model_file))
 
@@ -2005,7 +2007,7 @@ def load_model(
     eom_tag = "eom" if compile_eom else "noeom"
     muscle_tag = {None: "musclefitauto", True: "musclefit", False: "nomusclefit"}[
         None if fit_muscle_paths is None else bool(fit_muscle_paths)]
-    cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}_v{_MODEL_CACHE_VERSION}.cpkl")
+    cache_path = os.path.join(cache_dir, f"{model_hash}_{precision_tag}_{eom_tag}_{muscle_tag}_jax{jax.__version__}_v{_MODEL_CACHE_VERSION}.cpkl")
 
     if not force_rebuild and os.path.exists(cache_path):
         print(f"Loading model from cache: {os.path.basename(cache_path)}")

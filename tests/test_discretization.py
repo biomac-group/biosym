@@ -1,7 +1,9 @@
 import jax
 import jax.numpy as jnp
+import pytest
 
-from biosym.constraints.discretization import confun_q, jacobian_q
+from biosym.constraints.discretization import Constraint, confun_q, jacobian_q
+from biosym.model.model import load_model
 from biosym.utils.states import States, Globals
 
 
@@ -139,3 +141,13 @@ def test_discretization_jacobian_q_matches_autodiff_for_constant_duration():
     assert state_size == 7
     assert int(cols.max()) == flat_vector.size - 1
     assert jnp.allclose(sparse_jacobian, dense_jacobian)
+
+
+def test_only_backward_mode_is_accepted():
+    model = load_model("tests/models/pendulum.xml")
+    settings = {"nvar": 1, "discretization": {"args": {}}}
+    Constraint(model, settings, {})                                 # default
+    Constraint(model, settings, {"mode": "backward"})
+    for mode in ("forward", "bakward"):
+        with pytest.raises(ValueError, match="only mode"):
+            Constraint(model, settings, {"mode": mode})

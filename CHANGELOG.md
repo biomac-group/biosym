@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3]
+
+### Added
+
+* `cot_term` / `metabolic_cost_term` option `fast_twitch_by_muscle`: the fast-twitch fibre fraction of single muscles, for example `{soleus: 0.27}` (names without `_r`/`_l`, both sides change; the other muscles keep the table value). Unknown muscle names, fractions outside [0, 1] and the combination with `fast_twitch` raise an error.
+
+### Fixed
+
+* Model cache: the file name of a cached model holds the JAX version. The pickled functions contain code of the JAX release that built them, so a model cached under one version could fail under another (cache written with 0.12.1, read with 0.12.2: `TypeError: _get_fastpath_data() takes 7 positional arguments but 8 were given`). Models are built once more after this update and after every JAX update.
+* The examples `basic/01_model_loading_and_usage.py` and `basic/03_batching_and_model_functions.py` run again: they use the symbolic equations (`model.run["kane"]`) and now load the model with `compile_eom=True`, which is no longer the default of `load_model`. Before, they stopped with `KeyError: 'kane'`.
+* Discretization setting `mode`: any value other than `backward` raises a `ValueError`. Before, every other value, also a misspelt one, silently took the velocity of the current node in the position rows, while accelerations and muscles stayed backward Euler.
+
+### Changed
+
+* `cot_term` / `metabolic_cost_term`: the metabolic rate of an interval is evaluated with the muscle state (activation, fibre length, excitation) at the end of the interval, the node its fibre velocity `(s[k+1] - s[k]) / h` belongs to in the muscle equations of the dynamics constraint (backward Euler). Up to 0.2.2 the same velocity was combined with the state at the start of the interval (forward difference, as in the BioMAC-Sim-Toolbox), so the cost used a muscle force that the dynamics never see, and the optimiser could lower the cost with node-to-node oscillations of the activations. In 3D walking at 1.3 m/s (one body, 3 initial guesses, 50 nodes per half cycle; `sensitivity` project, 2026-12-26) the mid-stance ripple fell by a factor of about 5 to 24 in the vertical ground reaction force and 12 to 44 in the activations. On the same motion the cost of transport reads 10-13 % higher than before. Objective values and solutions of 0.2.2 and earlier are not comparable with those of 0.2.3; the stored example solutions were not recomputed.
+
 ## [0.2.2]
 
 ### Fixed
