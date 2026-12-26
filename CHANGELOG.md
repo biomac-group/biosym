@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 * Model cache: the file name of a cached model holds the JAX version. The pickled functions contain code of the JAX release that built them, so a model cached under one version could fail under another (cache written with 0.12.1, read with 0.12.2: `TypeError: _get_fastpath_data() takes 7 positional arguments but 8 were given`). Models are built once more after this update and after every JAX update.
+* The examples `basic/01_model_loading_and_usage.py` and `basic/03_batching_and_model_functions.py` run again: they use the symbolic equations (`model.run["kane"]`) and now load the model with `compile_eom=True`, which is no longer the default of `load_model`. Before, they stopped with `KeyError: 'kane'`.
 
 ### Changed
 
